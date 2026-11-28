@@ -1,0 +1,55 @@
+{
+  "title": "PulseGuard — Incidents, Notifications & Remediation",
+  "uid": "pulseguard-incidents-remediation",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Currently Open Incidents",
+      "gridPos": { "h": 6, "w": 8, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "expr": "pulseguard_open_incidents", "legendFormat": "open_incidents" }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Notification Deliveries (1h rolling)",
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "sum(increase(pulseguard_notifications_total[1h])) by (provider, status)",
+          "legendFormat": "{{provider}} ({{status}})"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Remediation Actions (1h rolling)",
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "sum(increase(pulseguard_remediations_total[1h])) by (status)",
+          "legendFormat": "{{status}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "logs",
+      "title": "Centralized PulseGuard Application Logs (Loki)",
+      "gridPos": { "h": 10, "w": 24, "x": 0, "y": 8 },
+      "datasource": { "type": "loki", "uid": "loki" },
+      "targets": [
+        { "expr": "{service=~\"api|worker|scheduler\"}" }
+      ]
+    }
+  ]
+}

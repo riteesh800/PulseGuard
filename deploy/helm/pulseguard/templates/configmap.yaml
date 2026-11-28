@@ -1,0 +1,25 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pulseguard-config
+  namespace: {{ include "pulseguard.namespace" . }}
+  labels:
+    {{- include "pulseguard.labels" . | nindent 4 }}
+data:
+  APP_ENV: {{ .Values.appEnv | quote }}
+  API_HOST: "0.0.0.0"
+  API_PORT: {{ .Values.api.port | quote }}
+  CORS_ORIGINS: {{ .Values.corsOrigins | quote }}
+  FRONTEND_URL: {{ .Values.frontendUrl | quote }}
+  COOKIE_SECURE: {{ .Values.cookieSecure | quote }}
+  LOG_LEVEL: {{ .Values.logLevel | quote }}
+  LOG_FORMAT: {{ .Values.logFormat | quote }}
+  ALLOWED_MONITOR_PORTS: {{ .Values.allowedMonitorPorts | quote }}
+  SSRF_ALLOW_PRIVATE_NETWORKS: "false"
+  SSRF_ALLOWED_INTERNAL_HOSTS: {{ .Values.ssrfAllowedInternalHosts | quote }}
+  CHECK_RETENTION_DAYS: {{ .Values.checkRetentionDays | quote }}
+  WORKER_METRICS_PORT: {{ .Values.worker.metricsPort | quote }}
+  SCHEDULER_METRICS_PORT: {{ .Values.scheduler.metricsPort | quote }}
+  REDIS_URL: "redis://redis:6379/0"
+  CELERY_BROKER_URL: "redis://redis:6379/0"
+  CELERY_RESULT_BACKEND: "redis://redis:6379/1"

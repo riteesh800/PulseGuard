@@ -1,0 +1,28 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: pulseguard-local
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: pulseguard
+  source:
+    repoURL: https://github.com/your-org/pulseguard.git
+    targetRevision: main
+    path: deploy/helm/pulseguard
+    helm:
+      valueFiles:
+        - values.yaml
+        - values-local.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: pulseguard
+  syncPolicy:
+    automated:
+      # prune deletes orphaned cluster resources removed from Git;
+      # selfHeal reverts out-of-band kubectl edits back to Git state.
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true

@@ -1,0 +1,22 @@
+# Production GitOps Application Example:
+# Uses manual sync (automated sync omitted) so operators review diff & approve rollouts.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: pulseguard-production
+  namespace: argocd
+spec:
+  project: pulseguard
+  source:
+    repoURL: https://github.com/your-org/pulseguard.git
+    targetRevision: v0.1.0
+    path: deploy/helm/pulseguard
+    helm:
+      valueFiles:
+        - values.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: pulseguard
+  syncPolicy:
+    syncOptions:
+      - CreateNamespace=true

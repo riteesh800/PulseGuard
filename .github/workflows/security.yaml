@@ -1,0 +1,123 @@
+name: DevSecOps Security Pipeline
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 4 * * 1"
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  gitleaks-secret-scan:
+    name: Secret Detection (Gitleaks)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Run Gitleaks
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  python-sast-and-dependency-audit:
+    name: Python SAST (Bandit) & pip-audit
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up Python 3.11.9
+        uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38 # v5.4.0
+        with:
+          python-version: "3.11.9"
+
+      - name: Install locked dependencies
+        working-directory: backend
+        run: |
+          pip install -r requirements.lock
+          pip install --no-deps -e .
+
+      - name: Run Bandit SAST
+        working-directory: backend
+        run: bandit -r app -c pyproject.toml --severity-level medium
+
+      - name: Run pip-audit dependency vulnerability scan
+        working-directory: backend
+        run: pip-audit --strict
+
+  node-dependency-audit:
+    name: Frontend Dependency Audit (npm audit)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up Node.js 22.12.0
+        uses: actions/setup-node@1d0ff469b7ec7b3cb9d8673fde0c81c44821de2a # v4.2.0
+        with:
+          node-version: "22.12.0"
+
+      - name: Audit runtime dependencies (critical & high)
+        working-directory: frontend
+        run: npm audit --omit=dev --audit-level=high
+
+  trivy-filesystem-and-image-scan:
+    name: Trivy Filesystem & Container Scan
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - name: api
+            context: .
+            dockerfile: docker/api.Dockerfile
+          - name: worker
+            context: .
+            dockerfile: docker/worker.Dockerfile
+          - name: frontend
+            context: .
+            dockerfile: docker/frontend.Dockerfile
+          - name: demo-target
+            context: ./demo-target
+            dockerfile: demo-target/Dockerfile
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Trivy filesystem scan (fail on CRITICAL)
+        if: matrix.name == 'api'
+        uses: aquasecurity/trivy-action@a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+          ignore-unfixed: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f7ce87c1d6bead3e36075b2ce75da1f6cc28aaca # v3.9.0
+
+      - name: Build ${{ matrix.name }} image for vulnerability scanning
+        uses: docker/build-push-action@ca877d9245402d1537745e0e356eab47c3520991 # v6.13.0
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          push: false
+          load: true
+          tags: pulseguard-${{ matrix.name }}:sec-${{ github.sha }}
+
+      - name: Trivy container image scan (fail on unfixed-excluded CRITICAL)
+        uses: aquasecurity/trivy-action@a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8 # v0.36.0
+        with:
+          image-ref: pulseguard-${{ matrix.name }}:sec-${{ github.sha }}
+          severity: CRITICAL
+          exit-code: "1"
+          ignore-unfixed: true
+          format: table

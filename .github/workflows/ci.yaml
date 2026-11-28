@@ -1,0 +1,177 @@
+name: CI Pipeline
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-quality-and-tests:
+    name: Backend Lint, Typecheck & Postgres/Redis Tests
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16.6-alpine3.20
+        env:
+          POSTGRES_USER: pulseguard
+          POSTGRES_PASSWORD: pulseguard_ci_password
+          POSTGRES_DB: pulseguard_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U pulseguard -d pulseguard_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+      redis:
+        image: redis:7.4.1-alpine3.20
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up Python 3.11.9
+        uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38 # v5.4.0
+        with:
+          python-version: "3.11.9"
+          cache: pip
+          cache-dependency-path: |
+            backend/pyproject.toml
+            backend/requirements.lock
+
+      - name: Install backend locked dependencies
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip==24.3.1
+          pip install -r requirements.lock
+          pip install --no-deps -e .
+
+      - name: Run Ruff lint
+        working-directory: backend
+        run: ruff check app tests
+
+      - name: Run Mypy typecheck
+        working-directory: backend
+        run: mypy app
+
+      - name: Run Alembic migrations against PostgreSQL
+        working-directory: backend
+        env:
+          ALEMBIC_DATABASE_URL: postgresql+psycopg2://pulseguard:pulseguard_ci_password@localhost:5432/pulseguard_test
+        run: alembic upgrade head
+
+      - name: Run backend tests with PostgreSQL & Redis
+        working-directory: backend
+        env:
+          TEST_ASYNC_DATABASE_URL: postgresql+asyncpg://pulseguard:pulseguard_ci_password@localhost:5432/pulseguard_test
+          TEST_SYNC_DATABASE_URL: postgresql+psycopg2://pulseguard:pulseguard_ci_password@localhost:5432/pulseguard_test
+          TEST_REDIS_URL: redis://localhost:6379/0
+        run: pytest tests -v --junitxml=junit-backend.xml --cov=app --cov-report=xml
+
+      - name: Run demo-target tests
+        working-directory: demo-target
+        run: pytest tests -v
+
+      - name: Upload backend test report
+        if: always()
+        uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08 # v4.6.0
+        with:
+          name: backend-test-reports
+          path: |
+            backend/junit-backend.xml
+            backend/coverage.xml
+
+  frontend-quality-and-tests:
+    name: Frontend Lint, Tests & Production Build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up Node.js 22.12.0
+        uses: actions/setup-node@1d0ff469b7ec7b3cb9d8673fde0c81c44821de2a # v4.2.0
+        with:
+          node-version: "22.12.0"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies from lockfile
+        working-directory: frontend
+        run: npm ci
+
+      - name: Run ESLint
+        working-directory: frontend
+        run: npm run lint
+
+      - name: Run Vitest unit & component tests
+        working-directory: frontend
+        run: npm test
+
+      - name: Build production bundle
+        working-directory: frontend
+        run: npm run build
+
+      - name: Upload frontend production build
+        uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08 # v4.6.0
+        with:
+          name: frontend-dist
+          path: frontend/dist
+
+  docker-build-validation:
+    name: Validate Container Builds & Compose Config
+    runs-on: ubuntu-24.04
+    needs: [backend-quality-and-tests, frontend-quality-and-tests]
+    strategy:
+      matrix:
+        include:
+          - name: api
+            context: .
+            dockerfile: docker/api.Dockerfile
+          - name: worker
+            context: .
+            dockerfile: docker/worker.Dockerfile
+          - name: frontend
+            context: .
+            dockerfile: docker/frontend.Dockerfile
+          - name: demo-target
+            context: ./demo-target
+            dockerfile: demo-target/Dockerfile
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f7ce87c1d6bead3e36075b2ce75da1f6cc28aaca # v3.9.0
+
+      - name: Validate Compose configuration
+        if: matrix.name == 'api'
+        run: |
+          cp .env.example .env
+          docker compose -f compose.yaml -f compose.observability.yaml config --quiet
+
+      - name: Build ${{ matrix.name }} image (no push on PR)
+        uses: docker/build-push-action@ca877d9245402d1537745e0e356eab47c3520991 # v6.13.0
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          push: false
+          load: true
+          tags: pulseguard-${{ matrix.name }}:ci-${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

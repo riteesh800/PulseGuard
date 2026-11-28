@@ -1,0 +1,59 @@
+{
+  "title": "PulseGuard — Worker & Queue Health",
+  "uid": "pulseguard-worker-queue-health",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Redis Queue Depth by Queue",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "expr": "pulseguard_queue_depth", "legendFormat": "{{queue}}" }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Redis Queue Health & Heartbeat Age",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "expr": "pulseguard_queue_healthy", "legendFormat": "queue_healthy" },
+        {
+          "expr": "time() - pulseguard_scheduler_last_poll_timestamp_seconds",
+          "legendFormat": "scheduler_heartbeat_age_s"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Worker Task Rate by Task & Status",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "sum(rate(pulseguard_worker_tasks_total[5m])) by (task_name, status)",
+          "legendFormat": "{{task_name}} ({{status}})"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Scheduler Dispatch Lag P95 (seconds)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(pulseguard_scheduler_delay_seconds_bucket[5m])) by (le))",
+          "legendFormat": "p95_lag_s"
+        }
+      ]
+    }
+  ]
+}

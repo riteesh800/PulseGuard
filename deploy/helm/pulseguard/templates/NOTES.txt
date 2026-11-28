@@ -1,0 +1,14 @@
+PulseGuard has been deployed into namespace {{ include "pulseguard.namespace" . }}.
+
+1. Ensure Kubernetes Secret "{{ .Values.existingSecretName }}" exists before pods become ready.
+   See docs/KUBERNETES.md for the exact kubectl create secret command.
+
+2. Inspect pod status:
+   kubectl get pods -n {{ include "pulseguard.namespace" . }}
+
+3. Local access without Ingress DNS (port-forward):
+   kubectl port-forward -n {{ include "pulseguard.namespace" . }} svc/frontend 3000:{{ .Values.frontend.port }}
+   kubectl port-forward -n {{ include "pulseguard.namespace" . }} svc/api 8000:{{ .Values.api.port }}
+{{- if .Values.demoTarget.enabled }}
+   kubectl port-forward -n {{ include "pulseguard.namespace" . }} svc/demo-target 8090:{{ .Values.demoTarget.port }}
+{{- end }}

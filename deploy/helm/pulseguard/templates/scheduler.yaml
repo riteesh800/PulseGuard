@@ -1,0 +1,88 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: scheduler
+  namespace: {{ include "pulseguard.namespace" . }}
+  labels:
+    {{- include "pulseguard.labels" . | nindent 4 }}
+    app.kubernetes.io/component: scheduler
+spec:
+  replicas: {{ .Values.scheduler.replicas }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: scheduler
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: scheduler
+        {{- include "pulseguard.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: pulseguard-app
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+      containers:
+        - name: scheduler
+          image: "{{ .Values.imageRegistry }}/pulseguard-worker:{{ .Values.imageTag }}"
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: ["python", "-m", "app.workers.scheduler"]
+          ports:
+            - containerPort: {{ .Values.scheduler.metricsPort }}
+              name: metrics
+          envFrom:
+            - configMapRef:
+                name: pulseguard-config
+            - secretRef:
+                name: {{ .Values.existingSecretName }}
+          startupProbe:
+            httpGet:
+              path: /
+              port: metrics
+            failureThreshold: 12
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /
+              port: metrics
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /
+              port: metrics
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml .Values.scheduler.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: scheduler
+  namespace: {{ include "pulseguard.namespace" . }}
+  labels:
+    {{- include "pulseguard.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/component: scheduler
+  ports:
+    - name: metrics
+      port: {{ .Values.scheduler.metricsPort }}
+      targetPort: metrics

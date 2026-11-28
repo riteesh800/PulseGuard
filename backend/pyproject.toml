@@ -1,0 +1,88 @@
+[build-system]
+requires = ["setuptools>=65.5.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pulseguard-backend"
+version = "0.1.0"
+description = "PulseGuard API, scheduler, and monitoring worker backend"
+readme = "../README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi==0.165.0",
+    "uvicorn[standard]==0.34.0",
+    "sqlalchemy==2.0.36",
+    "alembic==1.14.0",
+    "asyncpg==0.30.0",
+    "psycopg2-binary==2.9.10",
+    "pydantic==2.14.3",
+    "pydantic-settings==2.7.0",
+    "email-validator==2.2.0",
+    "httpx==0.28.1",
+    "PyJWT==2.15.1",
+    "argon2-cffi==23.1.0",
+    "cryptography==50.0.0",
+    "slowapi==0.1.9",
+    "structlog==24.4.0",
+    "python-multipart==0.0.34",
+    "celery==5.4.0",
+    "redis==5.2.1",
+    "prometheus-client==0.21.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "aiosqlite==0.20.0",
+    "fakeredis==2.26.2",
+    "respx==0.22.0",
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+    "pytest-cov==7.1.0",
+    "ruff==0.8.4",
+    "mypy==1.13.0",
+    "bandit==1.8.0",
+    "pip-audit==2.7.3",
+    "PyYAML==6.0.3",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["app*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+filterwarnings = [
+    "ignore::DeprecationWarning:celery.*",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["app", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "W", "B", "UP", "S", "ASYNC"]
+ignore = [
+    "S101",  # Allow assert in tests (configured per-file below too)
+    "B008",  # Allow FastAPI Depends() in function signatures
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["S101", "S105", "S106", "S107", "S108"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = false
+warn_return_any = true
+warn_unused_configs = true
+ignore_missing_imports = true
+exclude = ["migrations/"]
+
+[tool.bandit]
+exclude_dirs = ["tests", ".venv", "migrations"]
+skips = ["B101"]

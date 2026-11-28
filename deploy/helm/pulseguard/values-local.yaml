@@ -1,0 +1,39 @@
+# Minimal laptop-friendly values for local Minikube / kind demonstrations
+appEnv: development
+corsOrigins: "http://pulseguard.local,http://localhost:3000"
+frontendUrl: "http://pulseguard.local"
+cookieSecure: false
+allowedMonitorPorts: "80,443,8090"
+ssrfAllowedInternalHosts: "demo-target"
+imageRegistry: pulseguard
+imageTag: local
+imagePullPolicy: IfNotPresent
+
+api:
+  replicas: 1
+  pdb:
+    enabled: false
+
+worker:
+  replicas: 1
+  hpa:
+    enabled: true
+    minReplicas: 1
+    maxReplicas: 3
+    targetCPUUtilizationPercentage: 70
+  pdb:
+    enabled: false
+
+frontend:
+  replicas: 1
+
+demoTarget:
+  enabled: true
+
+postgres:
+  enabled: true
+  storageSize: 1Gi
+
+redis:
+  enabled: true
+  storageSize: 512Mi

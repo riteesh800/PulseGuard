@@ -1,0 +1,18 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: pulseguard
+  namespace: argocd
+spec:
+  description: PulseGuard monitoring platform GitOps project
+  sourceRepos:
+    - "https://github.com/your-org/pulseguard.git"
+  destinations:
+    - namespace: pulseguard
+      server: https://kubernetes.default.svc
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+  namespaceResourceWhitelist:
+    - group: "*"
+      kind: "*"

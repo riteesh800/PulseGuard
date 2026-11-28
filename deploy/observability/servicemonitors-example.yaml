@@ -1,0 +1,32 @@
+# Optional Prometheus Operator ServiceMonitor manifests for Kubernetes clusters running kube-prometheus-stack.
+# Note: Create the Secret referenced by bearerTokenSecret if METRICS_AUTH_TOKEN is set.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: pulseguard-api
+  namespace: pulseguard
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: pulseguard
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 15s
+      bearerTokenSecret:
+        name: pulseguard-secrets
+        key: METRICS_AUTH_TOKEN
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: pulseguard-workers
+  namespace: pulseguard
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: pulseguard
+  endpoints:
+    - port: metrics
+      path: /
+      interval: 15s

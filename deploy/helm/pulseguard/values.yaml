@@ -1,0 +1,108 @@
+namespace:
+  create: true
+  name: pulseguard
+
+imageRegistry: ghcr.io/your-org
+imageTag: "0.1.0"
+imagePullPolicy: IfNotPresent
+
+appEnv: production
+corsOrigins: "https://pulseguard.example.com"
+frontendUrl: "https://pulseguard.example.com"
+cookieSecure: true
+logLevel: INFO
+logFormat: json
+allowedMonitorPorts: "80,443"
+ssrfAllowedInternalHosts: ""
+checkRetentionDays: 30
+
+# Reference an externally created Kubernetes Secret (never bake real secrets in values.yaml)
+existingSecretName: pulseguard-secrets
+
+api:
+  replicas: 2
+  port: 8000
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  pdb:
+    enabled: true
+    minAvailable: 1
+
+scheduler:
+  replicas: 1
+  metricsPort: 9102
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 250m
+      memory: 256Mi
+
+worker:
+  replicas: 2
+  concurrency: 2
+  metricsPort: 9101
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  hpa:
+    enabled: true
+    minReplicas: 1
+    maxReplicas: 5
+    targetCPUUtilizationPercentage: 70
+  pdb:
+    enabled: true
+    minAvailable: 1
+
+frontend:
+  replicas: 2
+  port: 8080
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+
+demoTarget:
+  enabled: false
+  replicas: 1
+  port: 8090
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+      limitsCpu: 200m
+      limitsMemory: 128Mi
+
+# Local demo stateful services; disable and pass managed DB/Redis URLs via Secret in production.
+postgres:
+  enabled: true
+  image: postgres:16.6-alpine3.20
+  storageSize: 5Gi
+  database: pulseguard
+  user: pulseguard
+
+redis:
+  enabled: true
+  image: redis:7.4.1-alpine3.20
+  storageSize: 1Gi
+
+ingress:
+  enabled: true
+  className: nginx
+  host: pulseguard.local
+
+networkPolicies:
+  enabled: true

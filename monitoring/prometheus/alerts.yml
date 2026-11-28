@@ -1,0 +1,72 @@
+groups:
+  - name: pulseguard_infrastructure
+    rules:
+      - alert: PulseGuardAPIDown
+        expr: up{job="pulseguard-api"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "PulseGuard API target is unreachable"
+          description: "Prometheus cannot scrape the PulseGuard API service for over 1 minute."
+
+      - alert: PulseGuardAPIHighErrorRate
+        expr: |
+          sum(rate(pulseguard_http_errors_total[5m]))
+          /
+          clamp_min(sum(rate(pulseguard_http_requests_total[5m])), 0.001) > 0.05
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "PulseGuard API HTTP 5xx error rate exceeds 5%"
+          description: "More than 5% of API requests returned 5xx errors over the last 5 minutes."
+
+      - alert: PulseGuardAPIHighLatency
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum(rate(pulseguard_http_request_duration_seconds_bucket[5m])) by (le)
+          ) > 1.0
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "PulseGuard API P95 latency above 1s"
+          description: "95th percentile API request latency has exceeded 1.0 seconds."
+
+      - alert: PulseGuardWorkerUnavailable
+        expr: up{job="pulseguard-worker"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "PulseGuard Celery worker metrics endpoint is unreachable"
+          description: "No Celery worker metrics instance is responding on port 9101."
+
+      - alert: PulseGuardSchedulerStalled
+        expr: (time() - pulseguard_scheduler_last_poll_timestamp_seconds) > 60
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "PulseGuard scheduler has stopped polling"
+          description: "Scheduler last poll heartbeat is older than 60 seconds."
+
+      - alert: PulseGuardQueueBacklog
+        expr: sum(pulseguard_queue_depth) > 100
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Celery Redis queue backlog above 100 tasks"
+          description: "Background monitoring tasks are accumulating faster than workers drain them."
+
+      - alert: PulseGuardRedisQueueUnhealthy
+        expr: pulseguard_queue_healthy == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Redis queue health check failing"
+          description: "Scheduler cannot inspect Redis broker queue depths."

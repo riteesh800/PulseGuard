@@ -1,0 +1,57 @@
+discovery.docker "pulseguard_containers" {
+  host = "unix:///var/run/docker.sock"
+}
+
+discovery.relabel "pulseguard_logs" {
+  targets = discovery.docker.pulseguard_containers.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+    regex         = "pulseguard"
+    action        = "keep"
+  }
+}
+
+loki.source.docker "pulseguard" {
+  host             = "unix:///var/run/docker.sock"
+  targets          = discovery.relabel.pulseguard_logs.output
+  forward_to       = [loki.process.parse_json.receiver]
+  relabel_rules    = discovery.relabel.pulseguard_logs.rules
+}
+
+loki.process "parse_json" {
+  stage.json {
+    expressions = {
+      level      = "level",
+      service    = "service",
+      request_id = "request_id",
+      event      = "event",
+    }
+  }
+
+  stage.labels {
+    values = {
+      level   = "",
+      service = "",
+    }
+  }
+
+  forward_to = [loki.write.loki.receiver]
+}
+
+loki.write "loki" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

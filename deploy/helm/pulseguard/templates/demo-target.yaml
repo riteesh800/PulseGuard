@@ -1,0 +1,84 @@
+{{- if .Values.demoTarget.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo-target
+  namespace: {{ include "pulseguard.namespace" . }}
+  labels:
+    {{- include "pulseguard.labels" . | nindent 4 }}
+    app.kubernetes.io/component: demo-target
+spec:
+  replicas: {{ .Values.demoTarget.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: demo-target
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: demo-target
+        {{- include "pulseguard.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: pulseguard-app
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10002
+        runAsGroup: 10002
+      containers:
+        - name: demo-target
+          image: "{{ .Values.imageRegistry }}/pulseguard-demo-target:{{ .Values.imageTag }}"
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          ports:
+            - containerPort: {{ .Values.demoTarget.port }}
+              name: http
+          env:
+            - name: DEMO_REMEDIATION_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.existingSecretName }}
+                  key: DEMO_REMEDIATION_SECRET
+          readinessProbe:
+            httpGet:
+              path: /status
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /status
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: {{ .Values.demoTarget.resources.requests.cpu }}
+              memory: {{ .Values.demoTarget.resources.requests.memory }}
+            limits:
+              cpu: {{ .Values.demoTarget.resources.limitsCpu }}
+              memory: {{ .Values.demoTarget.resources.limitsMemory }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: demo-target
+  namespace: {{ include "pulseguard.namespace" . }}
+  labels:
+    {{- include "pulseguard.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/component: demo-target
+  ports:
+    - name: http
+      port: {{ .Values.demoTarget.port }}
+      targetPort: http
+{{- end }}
