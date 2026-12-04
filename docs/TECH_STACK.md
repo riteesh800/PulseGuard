@@ -7,7 +7,7 @@ Every production runtime, library, and infrastructure image version is pinned to
 ### Backend (`backend/pyproject.toml`)
 | Component | Selected Version | Purpose |
 |---|---|---|
-| Python | `3.11.9` (image `python:3.11.11-slim-bookworm`) | Backend API, scheduler, and Celery workers |
+| Python | `3.11.9` (image `python:3.11.18-slim-bookworm`) | Backend API, scheduler, and Celery workers |
 | FastAPI | `0.165.0` | Versioned REST API & OpenAPI documentation |
 | Uvicorn | `0.34.0` | ASGI HTTP server |
 | SQLAlchemy | `2.0.36` | Async/sync ORM & parameterized SQL queries |
@@ -35,7 +35,7 @@ Every production runtime, library, and infrastructure image version is pinned to
 ### Data & Infrastructure Containers (Pinned Official Images — Phase 3–5)
 - **PostgreSQL:** `postgres:16.6-alpine3.20`
 - **Redis:** `redis:7.4.1-alpine3.20`
-- **Nginx (frontend runtime):** `nginx:1.27.3-alpine`
+- **Nginx (frontend runtime):** `nginxinc/nginx-unprivileged:1.31.7-alpine3.24`
 - **Prometheus:** `prom/prometheus:v3.0.1`
 - **Grafana:** `grafana/grafana:11.4.0`
 - **Loki:** `grafana/loki:3.3.1`
