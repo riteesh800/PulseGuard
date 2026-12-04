@@ -24,6 +24,7 @@ Every production runtime, library, and infrastructure image version is pinned to
 | slowapi | `0.1.9` | Endpoint rate limiting |
 | structlog | `24.4.0` | Structured JSON and console logging |
 | prometheus-client | `0.21.1` | Prometheus metrics export |
+| scikit-learn / NumPy / Joblib | `1.9.1` / `2.4.6` / `1.6.0` | ML telemetry anomaly detection & outage-risk prediction |
 | Pytest / Ruff / Mypy / Bandit / pip-audit | `9.2.0` / `0.8.4` / `1.13.0` / `1.8.0` / `2.7.3` | Testing, linting, typing, SAST, and dependency CVE scanning |
 
 ### Frontend (`frontend/package.json`)

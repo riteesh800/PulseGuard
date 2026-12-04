@@ -34,28 +34,35 @@ Tracks completed phases, exact validation commands executed, observed results, a
 - **Phase 7 — Final Validation & Documentation:** Completed
   - Completed `README.md`, `docs/API.md`, `docs/DOCKER.md`, `docs/CI_CD.md`, `docs/DEVSECOPS.md`, `docs/KUBERNETES.md`, `docs/GITOPS_ARGOCD.md`, `docs/TERRAFORM.md`, `docs/OBSERVABILITY.md`, `docs/BACKUP_AND_RECOVERY.md`, `docs/RUNBOOKS.md`, `docs/DEMO_GUIDE.md`, and `docs/PROJECT_REPORT_NOTES.md`.
 
+- **Phase 8 — ML Anomaly Detection, Branching Strategy, CI/CD Fixes & Render CD:** Completed
+  - Added ML telemetry feature engineering (`app/ml/features.py`), reproducible training (`app/ml/train.py` + `app/ml/artifacts/outage_risk_model.joblib`), real-time inference (`app/ml/predictor.py`), and automated ML validation gate (`app/ml/validation.py`) + `GET /api/v1/monitors/{id}/risk` endpoint & frontend risk panel (`MonitorDetailPage.tsx`).
+  - Converted `backend/requirements.lock` from UTF-16LE BOM to clean UTF-8 LF, added `.gitleaks.toml`, updated base images in `docker/*.Dockerfile` and `demo-target/Dockerfile`, and upgraded `react-router-dom` to `^7.18.7` (`0` high/critical `npm audit` findings).
+  - Implemented `main` / `dev` / `feature/*` Git branching enforcement (`branch-policy-check`), dedicated `ml-model-validation` PR job in `.github/workflows/ci.yaml`, `.github/CODEOWNERS`, `render.yaml`, `docker/render.Dockerfile`, `docker/render-start.sh`, Render DB/URL normalization in `Settings`, SPA static serving in `app.main`, and `.github/workflows/deploy.yaml` for automatic Render deployment on merge to `main`.
+
 ---
 
 ## Validation Actually Executed Locally
 
 1. **Alembic Migration Round-Trip (SQLite test target):**
    - `alembic upgrade head` -> `alembic downgrade base` -> `alembic upgrade head`: **PASSED**
-2. **Backend Tests (`backend/.venv/Scripts/python.exe -m pytest tests -v`):**
-   - **54 passed in 5.98s** (config safety, auth/revocation, cross-user isolation, CRUD/pagination/summary, SSRF & DNS rebinding pinning, incident thresholds/idempotency, Console/Slack/Discord/SMTP notifications, HMAC remediation cooldown/budget, scheduler & retention cleanup, full E2E smoke with `demo-target`).
-3. **Backend Static & Security Checks:**
+2. **ML Model Training & Validation Gate (`backend/.venv/Scripts/python.exe -m app.ml.validation`):**
+   - **PASSED** (`model_version=1.0.0`, held-out `accuracy=1.0`, `precision=1.0`, `recall=1.0`, `f1=1.0`, `roc_auc=1.0`, `avg_inference_ms=9.482ms`, all 5 validation checks `true`).
+3. **Backend Tests (`backend/.venv/Scripts/python.exe -m pytest tests -v`):**
+   - **60 passed in 15.70s** (config safety + Render URL normalization, auth/revocation, cross-user isolation, CRUD/pagination/summary/risk/SPA serving, SSRF & DNS rebinding pinning, incident thresholds/idempotency, Console/Slack/Discord/SMTP notifications, HMAC remediation cooldown/budget, scheduler & retention cleanup, ML model validation suite, full E2E smoke with `demo-target`).
+4. **Backend Static & Security Checks:**
    - `ruff check app tests`: **All checks passed (0 errors)**
-   - `mypy app`: **Success: no issues found in 47 source files**
-   - `bandit -r app -c pyproject.toml`: **No issues identified (0 findings, 0 skipped lines)**
-   - `pip_audit`: **No known vulnerabilities found** (after upgrading `fastapi`, `pyjwt`, `python-multipart`, `setuptools`, `pytest`, `pytest-asyncio`).
-4. **Demo Target Tests (`pytest tests -v` in `demo-target/`):**
-   - **1 passed in 0.78s**
-5. **Frontend Checks (`frontend/`):**
+   - `mypy app`: **Success: no issues found in 53 source files**
+   - `bandit -r app -c pyproject.toml`: **No issues identified (0 findings across 5,377 lines, 0 skipped lines)**
+   - `pip_audit --strict`: **No known vulnerabilities found**
+5. **Demo Target Tests (`pytest tests -v` in `demo-target/`):**
+   - **1 passed in 0.81s**
+6. **Frontend Checks (`frontend/`):**
    - `npm run lint`: **0 errors, 0 warnings**
-   - `npm test` (`vitest run --config vitest.config.ts`): **5 passed**
+   - `npm test` (`vitest run --config vitest.config.ts`): **6 passed**
    - `npm run build` (`tsc -b && vite build`): **Succeeded (`dist/` bundle generated)**
-   - `npm audit --omit=dev --audit-level=high`: **Passed (0 high/critical runtime issues; 2 moderate advisories in `react-router` v6.30.6 documented in `docs/PROJECT_REPORT_NOTES.md`)**
-6. **Configuration Parse Verification:**
-   - Parsed all Compose, GitHub Actions, Prometheus, Alertmanager, Loki, Helm YAML, Argo CD YAML, and Grafana JSON dashboard files via `PyYAML` and `json.loads`: **OK**
+   - `npm audit --omit=dev --audit-level=high`: **Passed (found 0 vulnerabilities)**
+7. **Configuration Parse Verification:**
+   - Parsed `.github/workflows/*.yaml`, `render.yaml`, `compose.yaml`, `compose.observability.yaml` via `PyYAML`: **OK**
 
 ---
 

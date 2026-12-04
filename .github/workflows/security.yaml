@@ -2,9 +2,12 @@ name: DevSecOps Security Pipeline
 
 on:
   pull_request:
-    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
-    branches: [main]
+    branches:
+      - main
+      - dev
+      - "feature/**"
   schedule:
     - cron: "0 4 * * 1"
 
@@ -42,6 +45,7 @@ jobs:
       - name: Install locked dependencies
         working-directory: backend
         run: |
+          python -m pip install --upgrade pip==26.3
           pip install -r requirements.lock
           pip install --no-deps -e .
 
@@ -87,6 +91,9 @@ jobs:
           - name: demo-target
             context: ./demo-target
             dockerfile: demo-target/Dockerfile
+          - name: render
+            context: .
+            dockerfile: docker/render.Dockerfile
     steps:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2

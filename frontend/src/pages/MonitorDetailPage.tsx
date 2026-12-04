@@ -4,7 +4,13 @@ import { ArrowLeft, Pause, Play, RefreshCw, Zap } from "lucide-react";
 import { ApiError, monitorsApi } from "../api/client";
 import { ResponseTimeChart } from "../components/ResponseTimeChart";
 import { EmptyState, ErrorBanner, LoadingState, StatusBadge } from "../components/StatusBadge";
-import type { Incident, Monitor, MonitorCheck, MonitorUptimeSummary } from "../types/api";
+import type {
+  Incident,
+  Monitor,
+  MonitorCheck,
+  MonitorRisk,
+  MonitorUptimeSummary,
+} from "../types/api";
 import { formatDuration, formatLocalTime } from "../utils/format";
 
 export function MonitorDetailPage() {
@@ -15,6 +21,7 @@ export function MonitorDetailPage() {
   const [checksPage, setChecksPage] = useState(1);
   const [checksTotalPages, setChecksTotalPages] = useState(0);
   const [incidents, setIncidents] = useState<Incident[]>([]);
+  const [risk, setRisk] = useState<MonitorRisk | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -23,17 +30,19 @@ export function MonitorDetailPage() {
     if (!monitorId) return;
     setError(null);
     try {
-      const [m, s, c, inc] = await Promise.all([
+      const [m, s, c, inc, rk] = await Promise.all([
         monitorsApi.get(monitorId),
         monitorsApi.summary(monitorId),
         monitorsApi.checks(monitorId, checksPage, 25),
         monitorsApi.incidents(monitorId, 1, 15),
+        monitorsApi.risk(monitorId).catch(() => null),
       ]);
       setMonitor(m);
       setSummary(s);
       setChecks(c.items);
       setChecksTotalPages(c.total_pages);
       setIncidents(inc.items);
+      setRisk(rk);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to load monitor details.");
     } finally {
@@ -159,6 +168,35 @@ export function MonitorDetailPage() {
       </div>
 
       <ResponseTimeChart checks={checks} latencyThresholdMs={monitor.latency_threshold_ms} />
+
+      {risk && (
+        <div className="card" style={{ marginBottom: "1.5rem" }}>
+          <div className="page-header" style={{ marginBottom: "0.75rem" }}>
+            <div>
+              <h2 style={{ margin: 0, fontSize: "1.05rem" }}>
+                ML Anomaly &amp; Outage Risk Assessment
+              </h2>
+              <p className="subtitle">
+                Model v{risk.model_version} · evaluated last {risk.evaluated_checks} check(s)
+              </p>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: "0.65rem" }}>
+              <span style={{ fontWeight: 700, fontSize: "1.1rem" }}>
+                {Math.round(risk.risk_score * 100)}% risk
+              </span>
+              <StatusBadge status={risk.risk_level} />
+            </div>
+          </div>
+          <p style={{ margin: "0 0 0.65rem", color: "var(--text-secondary)" }}>
+            <strong>Recommended Action:</strong> {risk.recommended_action}
+          </p>
+          <ul style={{ margin: 0, paddingLeft: "1.2rem", color: "var(--text-secondary)" }}>
+            {risk.contributing_factors.map((factor) => (
+              <li key={factor}>{factor}</li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       <div className="card" style={{ marginBottom: "1.5rem" }}>
         <h2 style={{ marginTop: 0, fontSize: "1.05rem" }}>Incident Timeline</h2>

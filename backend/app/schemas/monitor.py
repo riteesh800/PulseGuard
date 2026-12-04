@@ -123,3 +123,16 @@ class DashboardOverviewResponse(BaseModel):
     pending_monitors: int
     open_incidents: int
     recent_checks: list[MonitorCheckResponse]
+
+
+class MonitorRiskResponse(BaseModel):
+    """ML anomaly detection & outage-risk prediction for a monitor."""
+
+    monitor_id: uuid.UUID
+    risk_score: float = Field(..., ge=0.0, le=1.0)
+    risk_level: Literal["low", "elevated", "high_risk"]
+    is_anomalous: bool
+    contributing_factors: list[str]
+    model_version: str
+    evaluated_checks: int = Field(..., ge=0)
+    recommended_action: str

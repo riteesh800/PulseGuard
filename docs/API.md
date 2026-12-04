@@ -42,6 +42,7 @@ Base prefix: `/api/v1` (OpenAPI interactive docs available at `/docs` and `/redo
 | `GET` | `/{monitor_id}/checks` | Paginated check history (`checked_at DESC`) |
 | `GET` | `/{monitor_id}/summary` | Real uptime %, avg latency, and P95 latency |
 | `GET` | `/{monitor_id}/incidents` | Paginated incidents for monitor |
+| `GET` | `/{monitor_id}/risk` | ML anomaly detection & outage risk prediction |
 
 ### Incidents (`/api/v1/incidents`)
 - `GET /api/v1/incidents?status=open|resolved&monitor_id=<uuid>&page=1&page_size=20`

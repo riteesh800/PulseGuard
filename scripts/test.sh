@@ -10,9 +10,10 @@ if [[ ! -x "$PYTHON_BIN" ]]; then
   PYTHON_BIN="python3"
 fi
 
-echo "==> Running backend tests, Ruff, Mypy, Bandit"
+echo "==> Running backend tests, ML model validation, Ruff, Mypy, Bandit"
 (
   cd "${ROOT_DIR}/backend"
+  "$PYTHON_BIN" -m app.ml.validation
   "$PYTHON_BIN" -m pytest tests -v
   "$PYTHON_BIN" -m ruff check app tests
   "$PYTHON_BIN" -m mypy app

@@ -6,11 +6,13 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import structlog
-from fastapi import FastAPI, Request, Response, status
+from fastapi import FastAPI, HTTPException, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
@@ -127,7 +129,9 @@ def create_app() -> FastAPI:
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
         response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
         if not request.url.path.startswith(("/docs", "/redoc")):
-            response.headers["Content-Security-Policy"] = "default-src 'self'"
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
+            )
         if settings.app_env == "production":
             response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
 
@@ -140,6 +144,25 @@ def create_app() -> FastAPI:
     application.include_router(notifications_router, prefix="/api/v1")
     application.include_router(remediations_router, prefix="/api/v1")
     application.include_router(audit_router, prefix="/api/v1")
+
+    if settings.serve_frontend_dist:
+        dist_root = Path(settings.frontend_dist_dir).resolve()
+        index_html = dist_root / "index.html"
+        if dist_root.is_dir() and index_html.is_file():
+            assets_dir = dist_root / "assets"
+            if assets_dir.is_dir():
+                application.mount(
+                    "/assets", StaticFiles(directory=str(assets_dir)), name="frontend-assets"
+                )
+
+            @application.get("/{full_path:path}", include_in_schema=False)
+            async def serve_spa(full_path: str) -> FileResponse:
+                if full_path == "api" or full_path.startswith("api/"):
+                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+                candidate = (dist_root / full_path).resolve()
+                if full_path and candidate.is_file() and candidate.is_relative_to(dist_root):
+                    return FileResponse(candidate)
+                return FileResponse(index_html)
 
     return application
 

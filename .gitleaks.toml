@@ -1,0 +1,31 @@
+title = "PulseGuard Gitleaks Configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allow synthetic test fixtures, example placeholders, and CI-only test credentials"
+regexes = [
+  '''dev-only-.*''',
+  '''pulseguard_dev_password_change_me''',
+  '''pulseguard_ci_password''',
+  '''test-jwt-secret-key-at-least-32-chars-long''',
+  '''test-metrics-token-12345''',
+  '''super-secret-hmac-signing-key-1234''',
+  '''very-secret-hmac-key-123456''',
+  '''https://hooks\.slack\.com/services/T00/B00/SECRETTOKEN''',
+  '''https://discord\.com/api/webhooks/123456/SECRETTOKEN''',
+  '''smtp-secret-value''',
+  '''StrongPass(word)?!?123!?''',
+  '''DemoPulseGuard123!''',
+  '''pulseguard_local_grafana''',
+  '''sTr0ng_R4nd0m_DB_Key!''',
+  '''real-scrape-token-value-9911''',
+  '''change_me_local_k8s_pw''',
+  '''local-k8s-(metrics-token|demo-hmac-secret)''',
+]
+paths = [
+  '''^\.env\.example$''',
+  '''^backend/tests/''',
+  '''^demo-target/tests/''',
+]

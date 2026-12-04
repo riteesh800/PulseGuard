@@ -1,9 +1,10 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppRoutes } from "../src/App";
 import { AuthProvider } from "../src/context/AuthContext";
+import { MonitorDetailPage } from "../src/pages/MonitorDetailPage";
 import { MonitorsPage } from "../src/pages/MonitorsPage";
 import { NotificationsPage } from "../src/pages/NotificationsPage";
 import { OverviewPage } from "../src/pages/OverviewPage";
@@ -211,5 +212,76 @@ describe("PulseGuard Frontend", () => {
         expect.objectContaining({ method: "POST" })
       );
     });
+  });
+
+  it("renders ML anomaly and outage risk assessment on monitor detail page", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "/api/v1/monitors/mon-1") {
+        return mockJsonResponse({
+          id: "mon-1",
+          name: "Checkout API",
+          url: "https://api.example.com/health",
+          method: "GET",
+          interval_seconds: 60,
+          timeout_seconds: 5,
+          expected_status_codes: [200],
+          latency_threshold_ms: 500,
+          failure_threshold: 2,
+          recovery_threshold: 1,
+          status: "up",
+          is_paused: false,
+          consecutive_failures: 0,
+          consecutive_successes: 3,
+          last_checked_at: "2026-12-04T10:00:00Z",
+          next_check_at: "2026-12-04T10:01:00Z",
+          last_status_code: 200,
+          last_response_time_ms: 120,
+          last_error: null,
+          created_at: "2026-12-04T09:00:00Z",
+          updated_at: "2026-12-04T10:00:00Z",
+        });
+      }
+      if (url === "/api/v1/monitors/mon-1/summary") {
+        return mockJsonResponse({
+          total_checks: 5,
+          successful_checks: 5,
+          uptime_percentage: 100,
+          avg_response_time_ms: 120,
+          p95_response_time_ms: 150,
+        });
+      }
+      if (url.startsWith("/api/v1/monitors/mon-1/checks")) {
+        return mockJsonResponse({ items: [], total: 0, page: 1, page_size: 25, total_pages: 0 });
+      }
+      if (url.startsWith("/api/v1/monitors/mon-1/incidents")) {
+        return mockJsonResponse({ items: [], total: 0, page: 1, page_size: 15, total_pages: 0 });
+      }
+      if (url === "/api/v1/monitors/mon-1/risk") {
+        return mockJsonResponse({
+          monitor_id: "mon-1",
+          risk_score: 0.12,
+          risk_level: "low",
+          is_anomalous: false,
+          contributing_factors: ["Latency, status codes, and payload size within nominal baseline"],
+          model_version: "1.0.0",
+          evaluated_checks: 5,
+          recommended_action: "No action needed; endpoint operating within baseline",
+        });
+      }
+      return mockJsonResponse({}, 404);
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/monitors/mon-1"]}>
+        <Routes>
+          <Route path="/monitors/:monitorId" element={<MonitorDetailPage />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText(/ml anomaly & outage risk assessment/i)).toBeInTheDocument();
+    expect(screen.getByText(/12% risk/i)).toBeInTheDocument();
+    expect(screen.getByText(/nominal baseline/i)).toBeInTheDocument();
   });
 });

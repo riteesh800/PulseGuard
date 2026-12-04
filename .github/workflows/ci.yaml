@@ -2,9 +2,12 @@ name: CI Pipeline
 
 on:
   pull_request:
-    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
-    branches: [main]
+    branches:
+      - main
+      - dev
+      - "feature/**"
 
 permissions:
   contents: read
@@ -14,6 +17,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  branch-policy-check:
+    name: Enforce Branching Strategy (main / dev / feature/*)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Validate PR source and target branches
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          echo "Checking PR branching policy: ${HEAD_REF} -> ${BASE_REF}"
+          if [ "${BASE_REF}" = "main" ]; then
+            if ! echo "${HEAD_REF}" | grep -Eq '^(dev|hotfix/.+|release/.+)$'; then
+              echo "::error::Direct PRs to 'main' must come from 'dev' (or 'hotfix/*'). Merge feature/* branches into 'dev' first."
+              exit 1
+            fi
+          elif [ "${BASE_REF}" = "dev" ]; then
+            if ! echo "${HEAD_REF}" | grep -Eq '^(feature/.+|feat/.+|fix/.+|docs/.+|chore/.+|hotfix/.+)$'; then
+              echo "::error::PRs into 'dev' must originate from a feature/* (or fix/*, docs/*, chore/*) branch."
+              exit 1
+            fi
+          fi
+          echo "Branching policy satisfied."
+
   backend-quality-and-tests:
     name: Backend Lint, Typecheck & Postgres/Redis Tests
     runs-on: ubuntu-24.04
@@ -58,7 +85,7 @@ jobs:
       - name: Install backend locked dependencies
         working-directory: backend
         run: |
-          python -m pip install --upgrade pip==24.3.1
+          python -m pip install --upgrade pip==26.3
           pip install -r requirements.lock
           pip install --no-deps -e .
 
@@ -96,6 +123,46 @@ jobs:
           path: |
             backend/junit-backend.xml
             backend/coverage.xml
+
+  ml-model-validation:
+    name: ML Model Validation Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up Python 3.11.9
+        uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38 # v5.4.0
+        with:
+          python-version: "3.11.9"
+          cache: pip
+          cache-dependency-path: |
+            backend/pyproject.toml
+            backend/requirements.lock
+
+      - name: Install backend locked dependencies
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip==26.3
+          pip install -r requirements.lock
+          pip install --no-deps -e .
+
+      - name: Run ML Model Validation Gate
+        working-directory: backend
+        run: python -m app.ml.validation | tee ml-validation-report.json
+
+      - name: Run ML Model Validation Pytest Suite
+        working-directory: backend
+        run: pytest tests/test_ml_model_validation.py -v --junitxml=junit-ml.xml
+
+      - name: Upload ML validation reports
+        if: always()
+        uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08 # v4.6.0
+        with:
+          name: ml-validation-reports
+          path: |
+            backend/ml-validation-report.json
+            backend/junit-ml.xml
 
   frontend-quality-and-tests:
     name: Frontend Lint, Tests & Production Build
@@ -136,7 +203,7 @@ jobs:
   docker-build-validation:
     name: Validate Container Builds & Compose Config
     runs-on: ubuntu-24.04
-    needs: [backend-quality-and-tests, frontend-quality-and-tests]
+    needs: [backend-quality-and-tests, ml-model-validation, frontend-quality-and-tests]
     strategy:
       matrix:
         include:
@@ -152,6 +219,9 @@ jobs:
           - name: demo-target
             context: ./demo-target
             dockerfile: demo-target/Dockerfile
+          - name: render
+            context: .
+            dockerfile: docker/render.Dockerfile
     steps:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2

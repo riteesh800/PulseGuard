@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-FROM python:3.11.11-slim-bookworm AS builder
+FROM python:3.11.18-slim-bookworm AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -12,15 +12,18 @@ ENV PATH="/opt/venv/bin:$PATH"
 
 COPY backend/pyproject.toml ./
 COPY backend/app ./app
-RUN pip install --upgrade pip==24.3.1 && pip install .
+RUN pip install --upgrade pip==26.3 && pip install .
 
-FROM python:3.11.11-slim-bookworm AS runtime
+FROM python:3.11.18-slim-bookworm AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH="/opt/venv/bin:$PATH"
 
-RUN groupadd -r -g 10001 pulseguard && \
+RUN apt-get update && \
+    apt-get upgrade -y --no-install-recommends && \
+    rm -rf /var/lib/apt/lists/* && \
+    groupadd -r -g 10001 pulseguard && \
     useradd -r -u 10001 -g pulseguard -d /app -s /sbin/nologin pulseguard
 
 WORKDIR /app

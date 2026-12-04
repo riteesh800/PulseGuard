@@ -5,6 +5,7 @@ import type {
   Incident,
   Monitor,
   MonitorCheck,
+  MonitorRisk,
   MonitorUptimeSummary,
   NotificationChannel,
   NotificationEvent,
@@ -198,6 +199,9 @@ export const monitorsApi = {
     return request<PaginatedResponse<Incident>>(
       `/monitors/${id}/incidents?page=${page}&page_size=${pageSize}`
     );
+  },
+  risk(id: string) {
+    return request<MonitorRisk>(`/monitors/${id}/risk`);
   },
 };
 

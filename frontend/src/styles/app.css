@@ -192,7 +192,8 @@ select:focus-visible {
 .badge-up,
 .badge-resolved,
 .badge-succeeded,
-.badge-sent {
+.badge-sent,
+.badge-low {
   background: rgba(16, 185, 129, 0.16);
   color: #34d399;
 }
@@ -200,14 +201,16 @@ select:focus-visible {
 .badge-down,
 .badge-open,
 .badge-failed,
-.badge-ssrf_blocked {
+.badge-ssrf_blocked,
+.badge-high_risk {
   background: rgba(244, 63, 94, 0.16);
   color: #fb7185;
 }
 
 .badge-degraded,
 .badge-cooldown_skipped,
-.badge-rate_limited {
+.badge-rate_limited,
+.badge-elevated {
   background: rgba(245, 158, 11, 0.16);
   color: #fbbf24;
 }
