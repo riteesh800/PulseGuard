@@ -11,7 +11,11 @@ COPY frontend/src ./src
 COPY frontend/tests ./tests
 RUN npm run build
 
-FROM nginxinc/nginx-unprivileged:1.31.7-alpine3.24 AS runtime
+FROM nginxinc/nginx-unprivileged:1.31.7-alpine3.24-slim AS runtime
+
+USER root
+RUN apk update && apk upgrade --no-cache
+USER 101
 
 COPY docker/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=builder /app/dist /usr/share/nginx/html

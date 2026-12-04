@@ -113,7 +113,7 @@ jobs:
 
       - name: Run demo-target tests
         working-directory: demo-target
-        run: pytest tests -v
+        run: python -m pytest tests -v
 
       - name: Upload backend test report
         if: always()

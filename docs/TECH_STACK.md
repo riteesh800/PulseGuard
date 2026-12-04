@@ -35,7 +35,7 @@ Every production runtime, library, and infrastructure image version is pinned to
 ### Data & Infrastructure Containers (Pinned Official Images — Phase 3–5)
 - **PostgreSQL:** `postgres:16.6-alpine3.20`
 - **Redis:** `redis:7.4.1-alpine3.20`
-- **Nginx (frontend runtime):** `nginxinc/nginx-unprivileged:1.31.7-alpine3.24`
+- **Nginx (frontend runtime):** `nginxinc/nginx-unprivileged:1.31.7-alpine3.24-slim`
 - **Prometheus:** `prom/prometheus:v3.0.1`
 - **Grafana:** `grafana/grafana:11.4.0`
 - **Loki:** `grafana/loki:3.3.1`
