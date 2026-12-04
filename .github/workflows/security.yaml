@@ -45,7 +45,7 @@ jobs:
       - name: Install locked dependencies
         working-directory: backend
         run: |
-          python -m pip install --upgrade pip==26.3
+          python -m pip install --upgrade pip==26.3 setuptools==84.2.1
           pip install -r requirements.lock
 
       - name: Run Bandit SAST
