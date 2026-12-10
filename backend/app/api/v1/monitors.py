@@ -12,6 +12,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_user, limiter
 from app.core.config import Settings, get_settings
 from app.core.db import get_db
+from app.ml.features import TelemetrySample
+from app.ml.predictor import predict_monitor_risk
 from app.models.incident import Incident
 from app.models.monitor import Monitor, MonitorCheck
 from app.models.user import User
@@ -23,6 +25,7 @@ from app.schemas.monitor import (
     MonitorCheckResponse,
     MonitorCreateRequest,
     MonitorResponse,
+    MonitorRiskResponse,
     MonitorUpdateRequest,
     MonitorUptimeSummary,
 )
@@ -483,4 +486,45 @@ async def list_monitor_incidents(
         page=page,
         page_size=page_size,
         total_pages=total_pages,
+    )
+
+
+@router.get("/{monitor_id}/risk", response_model=MonitorRiskResponse)
+async def get_monitor_risk(
+    monitor_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> MonitorRiskResponse:
+    """Compute ML anomaly & outage risk score from recent check telemetry."""
+    monitor = await _get_owned_monitor(db, monitor_id, current_user.id)
+    recent_desc = (
+        await db.scalars(
+            select(MonitorCheck)
+            .where(MonitorCheck.monitor_id == monitor.id)
+            .order_by(MonitorCheck.checked_at.desc())
+            .limit(20)
+        )
+    ).all()
+    checks_chronological = [
+        TelemetrySample(
+            success=chk.success,
+            is_degraded=chk.is_degraded,
+            response_time_ms=chk.response_time_ms,
+            response_size_bytes=chk.response_size_bytes,
+            status_code=chk.status_code,
+        )
+        for chk in reversed(recent_desc)
+    ]
+    prediction = predict_monitor_risk(
+        checks_chronological, latency_threshold_ms=monitor.latency_threshold_ms
+    )
+    return MonitorRiskResponse(
+        monitor_id=monitor.id,
+        risk_score=prediction.risk_score,
+        risk_level=prediction.risk_level,
+        is_anomalous=prediction.is_anomalous,
+        contributing_factors=prediction.contributing_factors,
+        model_version=prediction.model_version,
+        evaluated_checks=prediction.evaluated_checks,
+        recommended_action=prediction.recommended_action,
     )

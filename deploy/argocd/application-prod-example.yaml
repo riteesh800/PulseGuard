@@ -8,7 +8,7 @@ metadata:
 spec:
   project: pulseguard
   source:
-    repoURL: https://github.com/your-org/pulseguard.git
+    repoURL: https://github.com/riteesh800/PulseGuard.git
     targetRevision: v0.1.0
     path: deploy/helm/pulseguard
     helm:

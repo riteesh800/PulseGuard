@@ -122,6 +122,15 @@ async def test_monitor_crud_filter_sort_pause_resume_and_summary(
     assert overview.json()["total_monitors"] == 2
     assert len(overview.json()["recent_checks"]) == 4
 
+    # ML anomaly & outage risk endpoint
+    risk_res = await async_client.get(f"/api/v1/monitors/{m1_id}/risk", headers=headers)
+    assert risk_res.status_code == 200
+    rdata = risk_res.json()
+    assert rdata["monitor_id"] == m1_id
+    assert 0.0 <= rdata["risk_score"] <= 1.0
+    assert rdata["risk_level"] in {"low", "elevated", "high_risk"}
+    assert rdata["evaluated_checks"] == 4
+
     # Delete monitor
     del_res = await async_client.delete(f"/api/v1/monitors/{m1_id}", headers=headers)
     assert del_res.status_code == 200
@@ -169,3 +178,43 @@ async def test_oversized_request_rejected_and_security_headers_present(
         headers={"Content-Type": "application/json"},
     )
     assert big_res.status_code == 413
+
+
+@pytest.mark.asyncio
+async def test_spa_static_serving_mode(
+    test_db_urls: tuple[str, str],
+    tmp_path: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pathlib import Path
+
+    from httpx import ASGITransport
+
+    from app.core.config import get_settings
+    from app.main import create_app
+
+    dist_dir = Path(str(tmp_path)) / "dist"
+    (dist_dir / "assets").mkdir(parents=True)
+    (dist_dir / "index.html").write_text(
+        "<html><body>PulseGuard SPA</body></html>", encoding="utf-8"
+    )
+
+    monkeypatch.setenv("SERVE_FRONTEND_DIST", "true")
+    monkeypatch.setenv("FRONTEND_DIST_DIR", str(dist_dir))
+    get_settings.cache_clear()
+
+    app = create_app()
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        root_res = await client.get("/")
+        assert root_res.status_code == 200
+        assert "PulseGuard SPA" in root_res.text
+
+        route_res = await client.get("/monitors")
+        assert route_res.status_code == 200
+        assert "PulseGuard SPA" in route_res.text
+
+        api_missing = await client.get("/api/v1/does-not-exist")
+        assert api_missing.status_code == 404
+
+    get_settings.cache_clear()

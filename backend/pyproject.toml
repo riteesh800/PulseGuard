@@ -6,7 +6,6 @@ build-backend = "setuptools.build_meta"
 name = "pulseguard-backend"
 version = "0.1.0"
 description = "PulseGuard API, scheduler, and monitoring worker backend"
-readme = "../README.md"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi==0.165.0",
@@ -28,6 +27,9 @@ dependencies = [
     "celery==5.4.0",
     "redis==5.2.1",
     "prometheus-client==0.21.1",
+    "scikit-learn==1.9.1",
+    "numpy==2.4.6",
+    "joblib==1.6.0",
 ]
 
 [project.optional-dependencies]
@@ -48,6 +50,9 @@ dev = [
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["app*"]
+
+[tool.setuptools.package-data]
+app = ["ml/artifacts/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

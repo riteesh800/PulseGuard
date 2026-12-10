@@ -97,3 +97,16 @@ REMEDIATIONS_TOTAL = Counter(
     "Webhook remediation execution outcomes",
     labelnames=("status",),
 )
+
+# ML Anomaly & Outage Risk Metrics
+ML_PREDICTIONS_TOTAL = Counter(
+    "pulseguard_ml_predictions_total",
+    "Total ML monitor outage risk predictions served",
+    labelnames=("risk_level",),
+)
+
+ML_PREDICTION_DURATION_SECONDS = Histogram(
+    "pulseguard_ml_prediction_duration_seconds",
+    "ML risk inference duration in seconds",
+    buckets=(0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25),
+)
