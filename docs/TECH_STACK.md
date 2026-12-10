@@ -16,8 +16,8 @@ Every production runtime, library, and infrastructure image version is pinned to
 | psycopg2-binary | `2.9.10` | Sync PostgreSQL driver for Alembic and Celery workers |
 | Pydantic / pydantic-settings | `2.14.3` / `2.7.0` | Request/response schemas and fail-safe env config |
 | httpx | `0.28.1` | Async HTTP probe and webhook client (with `httpcore` IP pinning) |
-| Celery | `5.4.0` | Distributed background job execution |
-| redis-py | `5.2.1` | Redis broker, rate limit, and revocation cache client |
+| Celery / Kombu | `5.7.0` / `5.7.0` | Distributed background job execution and Redis message transport |
+| redis-py | `7.4.1` | Redis broker, rate limit, and revocation cache client |
 | argon2-cffi | `23.1.0` | Argon2id password hashing |
 | PyJWT | `2.15.1` | Short-lived access and refresh JWT issuance/validation |
 | cryptography | `50.0.0` | Fernet symmetric encryption for stored webhook/SMTP secrets |

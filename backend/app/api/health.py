@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hmac
+from collections.abc import Awaitable
+from typing import cast
 
 import redis.asyncio as aioredis
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
@@ -41,7 +43,7 @@ async def readiness(
     try:
         client = aioredis.from_url(settings.redis_url, socket_timeout=2.0)
         try:
-            await client.ping()
+            await cast(Awaitable[bool], client.ping())
             redis_ok = True
         finally:
             await client.aclose()
