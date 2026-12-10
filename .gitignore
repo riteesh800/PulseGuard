@@ -72,6 +72,7 @@ local-data/
 logs/
 *.log
 reports/
+*.docx
 sbom-*.json
 trivy-results.*
 

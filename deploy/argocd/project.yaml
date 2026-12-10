@@ -6,7 +6,7 @@ metadata:
 spec:
   description: PulseGuard monitoring platform GitOps project
   sourceRepos:
-    - "https://github.com/your-org/pulseguard.git"
+    - "https://github.com/riteesh800/PulseGuard.git"
   destinations:
     - namespace: pulseguard
       server: https://kubernetes.default.svc

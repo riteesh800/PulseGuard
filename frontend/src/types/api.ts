@@ -64,6 +64,17 @@ export interface MonitorUptimeSummary {
   p95_response_time_ms: number | null;
 }
 
+export interface MonitorRisk {
+  monitor_id: string;
+  risk_score: number;
+  risk_level: "low" | "elevated" | "high_risk";
+  is_anomalous: boolean;
+  contributing_factors: string[];
+  model_version: string;
+  evaluated_checks: number;
+  recommended_action: string;
+}
+
 export interface DashboardOverview {
   total_monitors: number;
   up_monitors: number;

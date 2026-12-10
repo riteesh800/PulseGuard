@@ -75,3 +75,26 @@ def test_invalid_interval_and_redirect_bounds_rejected() -> None:
 
     with pytest.raises(ValidationError, match="max_redirects"):
         Settings(max_redirects=10)
+
+
+def test_render_database_and_external_url_normalization() -> None:
+    kwargs = _valid_production_kwargs()
+    kwargs.pop("sync_database_url")
+    kwargs.pop("cors_origins")
+    kwargs["database_url"] = "postgres://pguser:sTr0ngKey!@dpg-123.oregon-postgres.render.com/pgdb"
+    kwargs["redis_url"] = "redis://red-123:6379"
+    kwargs["render_external_url"] = "https://pulseguard-live.onrender.com/"
+
+    settings = Settings(**kwargs)
+    assert (
+        settings.database_url
+        == "postgresql+asyncpg://pguser:sTr0ngKey!@dpg-123.oregon-postgres.render.com/pgdb"
+    )
+    assert (
+        settings.sync_database_url
+        == "postgresql+psycopg2://pguser:sTr0ngKey!@dpg-123.oregon-postgres.render.com/pgdb"
+    )
+    assert settings.celery_broker_url == "redis://red-123:6379"
+    assert settings.celery_result_backend == "redis://red-123:6379"
+    assert settings.frontend_url == "https://pulseguard-live.onrender.com"
+    assert settings.cors_origins == ["https://pulseguard-live.onrender.com"]

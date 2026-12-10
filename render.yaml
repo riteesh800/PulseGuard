@@ -1,0 +1,65 @@
+# Render Blueprint for PulseGuard live production deployment.
+# Deployments are triggered automatically from GitHub Actions on merge to `main`
+# (via RENDER_DEPLOY_HOOK_URL) after CI + ML validation + security checks pass.
+
+databases:
+  - name: pulseguard-postgres
+    plan: free
+    region: oregon
+    databaseName: pulseguard
+    user: pulseguard
+
+services:
+  - type: keyvalue
+    name: pulseguard-redis
+    plan: free
+    region: oregon
+    ipAllowList: []
+
+  - type: web
+    name: pulseguard-web
+    runtime: docker
+    dockerfilePath: ./docker/render.Dockerfile
+    dockerContext: .
+    plan: free
+    region: oregon
+    autoDeploy: false
+    healthCheckPath: /health/ready
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: LOG_FORMAT
+        value: json
+      - key: LOG_LEVEL
+        value: INFO
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: COOKIE_SAMESITE
+        value: lax
+      - key: SERVE_FRONTEND_DIST
+        value: "true"
+      - key: FRONTEND_DIST_DIR
+        value: /app/frontend_dist
+      - key: PULSEGUARD_EMBEDDED_WORKERS
+        value: "true"
+      - key: SSRF_ALLOW_PRIVATE_NETWORKS
+        value: "false"
+      - key: ALLOWED_MONITOR_PORTS
+        value: "80,443"
+      - key: CHECK_RETENTION_DAYS
+        value: "30"
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: METRICS_AUTH_TOKEN
+        generateValue: true
+      - key: FIELD_ENCRYPTION_KEY
+        sync: false
+      - key: DATABASE_URL
+        fromDatabase:
+          name: pulseguard-postgres
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: pulseguard-redis
+          property: connectionString

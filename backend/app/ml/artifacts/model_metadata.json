@@ -1,0 +1,33 @@
+{
+  "model_name": "pulseguard_outage_risk_rf",
+  "model_version": "1.0.0",
+  "algorithm": "StandardScaler + RandomForestClassifier",
+  "feature_names": [
+    "latency_ratio",
+    "latency_zscore",
+    "latency_slope",
+    "latency_cv",
+    "error_rate",
+    "degraded_rate",
+    "size_deviation_ratio",
+    "consecutive_failures"
+  ],
+  "train_samples": 1000,
+  "eval_samples": 500,
+  "train_seed": 42,
+  "eval_seed": 2026,
+  "trained_at_utc": "2026-12-04T15:47:50.022204+00:00",
+  "metrics": {
+    "accuracy": 1.0,
+    "precision": 1.0,
+    "recall": 1.0,
+    "f1": 1.0,
+    "roc_auc": 1.0,
+    "confusion_matrix": {
+      "tn": 250,
+      "fp": 0,
+      "fn": 0,
+      "tp": 250
+    }
+  }
+}

@@ -51,6 +51,34 @@ def _parse_int_list(value: Any) -> list[int]:
     return [int(item) for item in items]
 
 
+def _normalize_async_database_url(url: str) -> str:
+    """Ensure Render/PaaS postgres:// or postgresql:// URLs use the asyncpg driver."""
+    normalized = url.strip()
+    if normalized.startswith("postgres://"):
+        normalized = "postgresql+asyncpg://" + normalized[len("postgres://") :]
+    elif normalized.startswith("postgresql://"):
+        normalized = "postgresql+asyncpg://" + normalized[len("postgresql://") :]
+    if "+asyncpg" in normalized and "sslmode=" in normalized:
+        normalized = normalized.replace("sslmode=", "ssl=")
+    return normalized
+
+
+def _derive_sync_database_url(async_or_raw_url: str) -> str:
+    """Derive a synchronous psycopg2/sqlite URL from DATABASE_URL for Celery & Alembic."""
+    normalized = async_or_raw_url.strip()
+    if normalized.startswith("postgres://"):
+        normalized = "postgresql+psycopg2://" + normalized[len("postgres://") :]
+    elif normalized.startswith("postgresql://"):
+        normalized = "postgresql+psycopg2://" + normalized[len("postgresql://") :]
+    elif normalized.startswith("postgresql+asyncpg://"):
+        normalized = "postgresql+psycopg2://" + normalized[len("postgresql+asyncpg://") :]
+    elif normalized.startswith("sqlite+aiosqlite://"):
+        normalized = "sqlite://" + normalized[len("sqlite+aiosqlite://") :]
+    if "+psycopg2" in normalized and "ssl=" in normalized and "sslmode=" not in normalized:
+        normalized = normalized.replace("ssl=", "sslmode=")
+    return normalized
+
+
 class Settings(BaseSettings):
     """Central configuration loaded from environment variables."""
 
@@ -67,6 +95,9 @@ class Settings(BaseSettings):
     api_host: str = "127.0.0.1"
     api_port: int = 8000
     frontend_url: str = "http://localhost:5173"
+    render_external_url: str = ""
+    serve_frontend_dist: bool = False
+    frontend_dist_dir: str = "/app/frontend_dist"
     cors_origins: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"]
     )
@@ -152,6 +183,30 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate_environment_safety(self) -> Settings:
+        self.database_url = _normalize_async_database_url(self.database_url)
+        if (
+            "database_url" in self.model_fields_set
+            and "sync_database_url" not in self.model_fields_set
+        ):
+            self.sync_database_url = _derive_sync_database_url(self.database_url)
+        else:
+            self.sync_database_url = _derive_sync_database_url(self.sync_database_url)
+
+        if "redis_url" in self.model_fields_set:
+            if "celery_broker_url" not in self.model_fields_set:
+                self.celery_broker_url = self.redis_url
+            if "celery_result_backend" not in self.model_fields_set:
+                self.celery_result_backend = self.redis_url
+
+        if self.render_external_url.strip():
+            ext_origin = self.render_external_url.strip().rstrip("/")
+            if "frontend_url" not in self.model_fields_set:
+                self.frontend_url = ext_origin
+            if "cors_origins" not in self.model_fields_set:
+                self.cors_origins = [ext_origin]
+            elif ext_origin not in self.cors_origins:
+                self.cors_origins = [*self.cors_origins, ext_origin]
+
         if self.min_monitor_interval_seconds < 5:
             raise ValueError("min_monitor_interval_seconds must be at least 5 seconds")
         if self.default_check_interval_seconds < self.min_monitor_interval_seconds:
