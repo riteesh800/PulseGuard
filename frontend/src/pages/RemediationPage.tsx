@@ -1,17 +1,41 @@
-import { FormEvent, useCallback, useEffect, useState } from "react";
-import { Plus, ShieldCheck, Trash2, Zap } from "lucide-react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Loader2, Plus, RefreshCw, ShieldCheck, Trash2, Zap } from "lucide-react";
 import { ApiError, monitorsApi, remediationsApi } from "../api/client";
-import { EmptyState, ErrorBanner, LoadingState, StatusBadge } from "../components/StatusBadge";
+import {
+  EmptyState,
+  ErrorBanner,
+  LiveSyncBadge,
+  LoadingState,
+  NoticeBanner,
+  StatusBadge,
+  type StatusNotice,
+} from "../components/StatusBadge";
+import { useAutoRefresh } from "../hooks/useAutoRefresh";
 import type { Monitor, RemediationConfig, RemediationEvent } from "../types/api";
 import { formatLocalTime } from "../utils/format";
+import { formatRemediationEventNotice, reconcileQueuedWatches } from "../utils/statusNotices";
+
+interface PendingRemediationWatch {
+  eventId: string;
+  configId: string;
+  configName: string;
+  startedAt: number;
+}
 
 export function RemediationPage() {
   const [configs, setConfigs] = useState<RemediationConfig[]>([]);
   const [events, setEvents] = useState<RemediationEvent[]>([]);
   const [monitors, setMonitors] = useState<Monitor[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<StatusNotice | null>(null);
+
+  const [startingConfigId, setStartingConfigId] = useState<string | null>(null);
+  const [pendingTests, setPendingTests] = useState<Record<string, PendingRemediationWatch>>({});
+  const pendingTestsRef = useRef<Record<string, PendingRemediationWatch>>({});
+  const requestSeqRef = useRef(0);
+  const mountedRef = useRef(true);
 
   const [monitorId, setMonitorId] = useState("");
   const [name, setName] = useState("");
@@ -24,30 +48,102 @@ export function RemediationPage() {
   const [confirmTarget, setConfirmTarget] = useState<RemediationConfig | null>(null);
   const [confirmChecked, setConfirmChecked] = useState(false);
 
-  const loadAll = useCallback(async () => {
-    setError(null);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const updatePendingTests = useCallback(
+    (
+      updater: (
+        prev: Record<string, PendingRemediationWatch>
+      ) => Record<string, PendingRemediationWatch>
+    ) => {
+      const next = updater(pendingTestsRef.current);
+      pendingTestsRef.current = next;
+      if (mountedRef.current) {
+        setPendingTests(next);
+      }
+    },
+    []
+  );
+
+  const loadAll = useCallback(async (background = false) => {
+    const seq = ++requestSeqRef.current;
+    if (background) {
+      setRefreshing(true);
+    } else {
+      setError(null);
+    }
+
     try {
       const [cfgs, evs, mons] = await Promise.all([
         remediationsApi.list(),
         remediationsApi.listEvents(1, 20),
         monitorsApi.list({ page: 1, page_size: 100 }),
       ]);
+      if (!mountedRef.current || seq !== requestSeqRef.current) return;
+
+      const {
+        nextWatches,
+        changed,
+        notice: completedNotice,
+      } = reconcileQueuedWatches(pendingTestsRef.current, evs.items, {
+        formatResult: (updated, watch) => formatRemediationEventNotice(updated, watch.configName),
+        formatTimeout: (watch) => ({
+          tone: "warn",
+          message: `Test remediation for ${watch.configName} is still queued in the background worker. Auto-refresh remains active.`,
+        }),
+      });
+
+      if (changed) {
+        pendingTestsRef.current = nextWatches;
+        setPendingTests(nextWatches);
+      }
+
       setConfigs(cfgs);
       setEvents(evs.items);
       setMonitors(mons.items);
-      if (mons.items.length > 0 && !monitorId) {
-        setMonitorId(mons.items[0].id);
+      if (mons.items.length > 0) {
+        setMonitorId((prev) => prev || mons.items[0].id);
+      }
+      setError(null);
+      if (completedNotice) {
+        setNotice(completedNotice);
       }
     } catch (err) {
+      if (!mountedRef.current || seq !== requestSeqRef.current) return;
       setError(err instanceof ApiError ? err.message : "Failed to load remediation data.");
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === requestSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
-  }, [monitorId]);
+  }, []);
 
   useEffect(() => {
-    void loadAll();
+    void loadAll(false);
   }, [loadAll]);
+
+  const testingConfigIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const watch of Object.values(pendingTests)) {
+      ids.add(watch.configId);
+    }
+    if (startingConfigId) {
+      ids.add(startingConfigId);
+    }
+    return ids;
+  }, [pendingTests, startingConfigId]);
+
+  const hasPendingTests = Object.keys(pendingTests).length > 0;
+  const hasQueuedEvents = events.some((ev) => ev.status.toLowerCase() === "queued");
+  const pollInterval = hasPendingTests ? 1000 : hasQueuedEvents ? 2000 : 10000;
+
+  useAutoRefresh(() => loadAll(true), pollInterval, !loading);
 
   async function handleCreate(e: FormEvent) {
     e.preventDefault();
@@ -72,8 +168,11 @@ export function RemediationPage() {
       setName("");
       setWebhookUrl("");
       setHmacSecret("");
-      setNotice("Remediation created in disabled state. Confirm and enable it explicitly below.");
-      await loadAll();
+      setNotice({
+        tone: "success",
+        message: "Remediation created in disabled state. Confirm and enable it explicitly below.",
+      });
+      await loadAll(true);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to save remediation config.");
     } finally {
@@ -88,8 +187,8 @@ export function RemediationPage() {
       await remediationsApi.enable(confirmTarget.id, true);
       setConfirmTarget(null);
       setConfirmChecked(false);
-      setNotice("Automated HMAC remediation enabled.");
-      await loadAll();
+      setNotice({ tone: "success", message: "Automated HMAC remediation enabled." });
+      await loadAll(true);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to enable remediation.");
     }
@@ -99,8 +198,8 @@ export function RemediationPage() {
     setError(null);
     try {
       await remediationsApi.disable(cfg.id);
-      setNotice(`Disabled ${cfg.name}.`);
-      await loadAll();
+      setNotice({ tone: "info", message: `Disabled ${cfg.name}.` });
+      await loadAll(true);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to disable remediation.");
     }
@@ -108,22 +207,56 @@ export function RemediationPage() {
 
   async function handleTest(cfg: RemediationConfig) {
     setError(null);
-    setNotice(null);
+    setStartingConfigId(cfg.id);
+    setNotice({
+      tone: "info",
+      inProgress: true,
+      message: `Executing signed test remediation webhook for ${cfg.name} — waiting for response...`,
+    });
     try {
-      await remediationsApi.test(cfg.id);
-      setNotice(`Queued signed test remediation webhook for ${cfg.name}.`);
-      await loadAll();
+      const event = await remediationsApi.test(cfg.id);
+      if (event.status.toLowerCase() === "queued") {
+        updatePendingTests((prev) => ({
+          ...prev,
+          [event.id]: {
+            eventId: event.id,
+            configId: cfg.id,
+            configName: cfg.name,
+            startedAt: Date.now(),
+          },
+        }));
+      } else {
+        setNotice(formatRemediationEventNotice(event, cfg.name));
+      }
+      await loadAll(true);
     } catch (err) {
+      setNotice(null);
       setError(err instanceof ApiError ? err.message : "Failed to trigger test remediation.");
+    } finally {
+      if (mountedRef.current) {
+        setStartingConfigId((prev) => (prev === cfg.id ? null : prev));
+      }
     }
   }
 
   async function handleDelete(cfg: RemediationConfig) {
     setError(null);
+    updatePendingTests((prev) => {
+      let changed = false;
+      const next: Record<string, PendingRemediationWatch> = {};
+      for (const [id, watch] of Object.entries(prev)) {
+        if (watch.configId === cfg.id) {
+          changed = true;
+        } else {
+          next[id] = watch;
+        }
+      }
+      return changed ? next : prev;
+    });
     try {
       await remediationsApi.remove(cfg.id);
-      setNotice(`Deleted ${cfg.name}.`);
-      await loadAll();
+      setNotice({ tone: "info", message: `Deleted ${cfg.name}.` });
+      await loadAll(true);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to delete remediation config.");
     }
@@ -138,6 +271,23 @@ export function RemediationPage() {
             Bounded, HMAC-SHA256 signed webhook remediation with cooldowns and hourly action budgets
           </p>
         </div>
+        <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", flexWrap: "wrap" }}>
+          <LiveSyncBadge
+            active={hasPendingTests || hasQueuedEvents || refreshing}
+            label={
+              hasPendingTests || hasQueuedEvents ? "Executing remediation..." : "Auto-refreshing"
+            }
+          />
+          <button
+            type="button"
+            className="btn"
+            disabled={refreshing}
+            onClick={() => void loadAll(true)}
+          >
+            <RefreshCw size={15} className={refreshing ? "spin" : ""} />
+            Refresh
+          </button>
+        </div>
       </div>
 
       <div className="alert-warn">
@@ -148,12 +298,14 @@ export function RemediationPage() {
       </div>
 
       <ErrorBanner message={error} />
-      {notice && <div className="alert-info">{notice}</div>}
+      <NoticeBanner notice={notice} />
 
       <div className="card" style={{ marginBottom: "1.5rem" }}>
         <h2 style={{ marginTop: 0, fontSize: "1.05rem" }}>Configure Remediation Webhook</h2>
         {monitors.length === 0 ? (
-          <p className="subtitle">Create at least one monitor first before attaching a remediation webhook.</p>
+          <p className="subtitle">
+            Create at least one monitor first before attaching a remediation webhook.
+          </p>
         ) : (
           <form onSubmit={(e) => void handleCreate(e)}>
             <div className="form-grid">
@@ -264,57 +416,66 @@ export function RemediationPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {configs.map((cfg) => (
-                      <tr key={cfg.id}>
-                        <td style={{ fontWeight: 600 }}>{cfg.name}</td>
-                        <td>{cfg.monitor_name ?? cfg.monitor_id}</td>
-                        <td className="mono">{cfg.masked_webhook_url}</td>
-                        <td>
-                          {cfg.cooldown_seconds}s cooldown · {cfg.max_actions_per_hour}/hr max
-                        </td>
-                        <td>
-                          <StatusBadge status={cfg.is_enabled ? "up" : "paused"} />
-                        </td>
-                        <td>
-                          <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
-                            {cfg.is_enabled ? (
+                    {configs.map((cfg) => {
+                      const isTesting = testingConfigIds.has(cfg.id);
+                      return (
+                        <tr key={cfg.id}>
+                          <td style={{ fontWeight: 600 }}>{cfg.name}</td>
+                          <td>{cfg.monitor_name ?? cfg.monitor_id}</td>
+                          <td className="mono">{cfg.masked_webhook_url}</td>
+                          <td>
+                            {cfg.cooldown_seconds}s cooldown · {cfg.max_actions_per_hour}/hr max
+                          </td>
+                          <td>
+                            <StatusBadge status={cfg.is_enabled ? "up" : "paused"} />
+                          </td>
+                          <td>
+                            <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
+                              {cfg.is_enabled ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  onClick={() => void handleDisable(cfg)}
+                                >
+                                  Disable
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-primary"
+                                  onClick={() => {
+                                    setConfirmTarget(cfg);
+                                    setConfirmChecked(false);
+                                  }}
+                                >
+                                  <ShieldCheck size={13} /> Enable
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 className="btn btn-sm"
-                                onClick={() => void handleDisable(cfg)}
+                                disabled={isTesting}
+                                onClick={() => void handleTest(cfg)}
                               >
-                                Disable
+                                {isTesting ? (
+                                  <Loader2 size={13} className="spin" />
+                                ) : (
+                                  <Zap size={13} />
+                                )}
+                                {isTesting ? "Testing..." : "Test"}
                               </button>
-                            ) : (
                               <button
                                 type="button"
-                                className="btn btn-sm btn-primary"
-                                onClick={() => {
-                                  setConfirmTarget(cfg);
-                                  setConfirmChecked(false);
-                                }}
+                                className="btn btn-sm btn-danger"
+                                onClick={() => void handleDelete(cfg)}
                               >
-                                <ShieldCheck size={13} /> Enable
+                                <Trash2 size={13} />
                               </button>
-                            )}
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              onClick={() => void handleTest(cfg)}
-                            >
-                              <Zap size={13} /> Test
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-danger"
-                              onClick={() => void handleDelete(cfg)}
-                            >
-                              <Trash2 size={13} />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -342,20 +503,33 @@ export function RemediationPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {events.map((ev) => (
-                      <tr key={ev.id}>
-                        <td>
-                          <StatusBadge status={ev.status} />
-                        </td>
-                        <td>{ev.http_status_code ?? "—"}</td>
-                        <td>{ev.attempts}</td>
-                        <td>{ev.trigger_reason}</td>
-                        <td style={{ color: "var(--text-secondary)" }}>
-                          {ev.response_summary ?? "Pending"}
-                        </td>
-                        <td>{formatLocalTime(ev.created_at)}</td>
-                      </tr>
-                    ))}
+                    {events.map((ev) => {
+                      const statusLower = ev.status.toLowerCase();
+                      const summaryText =
+                        ev.response_summary ??
+                        (statusLower === "queued" ? "Processing..." : "Completed");
+                      return (
+                        <tr key={ev.id}>
+                          <td>
+                            <StatusBadge status={ev.status} />
+                          </td>
+                          <td>{ev.http_status_code ?? "—"}</td>
+                          <td>{ev.attempts}</td>
+                          <td>{ev.trigger_reason}</td>
+                          <td
+                            style={{
+                              color:
+                                statusLower === "failed" || statusLower === "ssrf_blocked"
+                                  ? "#fda4af"
+                                  : "var(--text-secondary)",
+                            }}
+                          >
+                            {summaryText}
+                          </td>
+                          <td>{formatLocalTime(ev.created_at)}</td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

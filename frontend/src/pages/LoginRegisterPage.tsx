@@ -1,5 +1,5 @@
 import { FormEvent, useState } from "react";
-import { ShieldAlert } from "lucide-react";
+import { Loader2, ShieldAlert } from "lucide-react";
 import { ApiError } from "../api/client";
 import { ErrorBanner } from "../components/StatusBadge";
 import { useAuth } from "../context/auth-context";
@@ -141,11 +141,8 @@ export function LoginRegisterPage() {
             style={{ width: "100%", justifyContent: "center", marginTop: "0.5rem" }}
             disabled={submitting}
           >
-            {submitting
-              ? "Please wait..."
-              : mode === "login"
-                ? "Sign in"
-                : "Create account"}
+            {submitting && <Loader2 size={15} className="spin" aria-hidden="true" />}
+            {submitting ? "Please wait..." : mode === "login" ? "Sign in" : "Create account"}
           </button>
         </form>
       </div>

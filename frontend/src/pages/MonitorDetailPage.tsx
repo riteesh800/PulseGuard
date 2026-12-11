@@ -1,9 +1,18 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { ArrowLeft, Pause, Play, RefreshCw, Zap } from "lucide-react";
+import { ArrowLeft, Loader2, Pause, Play, RefreshCw, Zap } from "lucide-react";
 import { ApiError, monitorsApi } from "../api/client";
 import { ResponseTimeChart } from "../components/ResponseTimeChart";
-import { EmptyState, ErrorBanner, LoadingState, StatusBadge } from "../components/StatusBadge";
+import {
+  EmptyState,
+  ErrorBanner,
+  LiveSyncBadge,
+  LoadingState,
+  NoticeBanner,
+  StatusBadge,
+  type StatusNotice,
+} from "../components/StatusBadge";
+import { useAutoRefresh } from "../hooks/useAutoRefresh";
 import type {
   Incident,
   Monitor,
@@ -12,6 +21,15 @@ import type {
   MonitorUptimeSummary,
 } from "../types/api";
 import { formatDuration, formatLocalTime } from "../utils/format";
+import { ASYNC_WAIT_TIMEOUT_MS, formatDetailedCheckNotice } from "../utils/statusNotices";
+
+interface DetailCheckWatch {
+  kind: "manual" | "initial";
+  previousLastCheckedAt: string | null;
+  previousTotalChecks: number;
+  previousLatestCheckId: string | null;
+  startedAt: number;
+}
 
 export function MonitorDetailPage() {
   const { monitorId } = useParams<{ monitorId: string }>();
@@ -23,48 +41,136 @@ export function MonitorDetailPage() {
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [risk, setRisk] = useState<MonitorRisk | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<StatusNotice | null>(null);
 
-  const loadAll = useCallback(async () => {
-    if (!monitorId) return;
-    setError(null);
-    try {
-      const [m, s, c, inc, rk] = await Promise.all([
-        monitorsApi.get(monitorId),
-        monitorsApi.summary(monitorId),
-        monitorsApi.checks(monitorId, checksPage, 25),
-        monitorsApi.incidents(monitorId, 1, 15),
-        monitorsApi.risk(monitorId).catch(() => null),
-      ]);
-      setMonitor(m);
-      setSummary(s);
-      setChecks(c.items);
-      setChecksTotalPages(c.total_pages);
-      setIncidents(inc.items);
-      setRisk(rk);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Failed to load monitor details.");
-    } finally {
-      setLoading(false);
-    }
-  }, [checksPage, monitorId]);
+  const [pendingCheck, setPendingCheck] = useState<DetailCheckWatch | null>(null);
+  const pendingCheckRef = useRef<DetailCheckWatch | null>(null);
+  const requestSeqRef = useRef(0);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
-    void loadAll();
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const updatePendingCheck = useCallback((next: DetailCheckWatch | null) => {
+    pendingCheckRef.current = next;
+    if (mountedRef.current) {
+      setPendingCheck(next);
+    }
+  }, []);
+
+  const loadAll = useCallback(
+    async (background = false) => {
+      if (!monitorId) return;
+      const seq = ++requestSeqRef.current;
+      if (background) {
+        setRefreshing(true);
+      } else {
+        setError(null);
+      }
+
+      try {
+        const [m, s, c, inc, rk] = await Promise.all([
+          monitorsApi.get(monitorId),
+          monitorsApi.summary(monitorId),
+          monitorsApi.checks(monitorId, checksPage, 25),
+          monitorsApi.incidents(monitorId, 1, 15),
+          monitorsApi.risk(monitorId).catch(() => null),
+        ]);
+        if (!mountedRef.current || seq !== requestSeqRef.current) return;
+
+        const watch = pendingCheckRef.current;
+        let completedNotice: StatusNotice | null = null;
+        if (watch) {
+          const hasNewTimestamp =
+            m.last_checked_at !== null && m.last_checked_at !== watch.previousLastCheckedAt;
+          const hasNewCount = s.total_checks > watch.previousTotalChecks;
+          const hasNewTopCheck =
+            checksPage === 1 && c.items.length > 0 && c.items[0].id !== watch.previousLatestCheckId;
+          const transitionedFromPending = watch.kind === "initial" && m.status !== "pending";
+
+          if (
+            (watch.kind === "manual" && (hasNewTimestamp || hasNewCount || hasNewTopCheck)) ||
+            (watch.kind === "initial" &&
+              (transitionedFromPending || hasNewTimestamp || hasNewCount))
+          ) {
+            updatePendingCheck(null);
+            completedNotice = formatDetailedCheckNotice(
+              m,
+              checksPage === 1 ? c.items[0] : undefined
+            );
+          } else if (Date.now() - watch.startedAt > ASYNC_WAIT_TIMEOUT_MS) {
+            updatePendingCheck(null);
+            completedNotice = {
+              tone: "warn",
+              message:
+                "Check is still queued in the background worker. Auto-refresh remains active.",
+            };
+          }
+        }
+
+        setMonitor(m);
+        setSummary(s);
+        setChecks(c.items);
+        setChecksTotalPages(c.total_pages);
+        setIncidents(inc.items);
+        setRisk(rk);
+        setError(null);
+        if (completedNotice) {
+          setNotice(completedNotice);
+        }
+      } catch (err) {
+        if (!mountedRef.current || seq !== requestSeqRef.current) return;
+        setError(err instanceof ApiError ? err.message : "Failed to load monitor details.");
+      } finally {
+        if (mountedRef.current && seq === requestSeqRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    },
+    [checksPage, monitorId, updatePendingCheck]
+  );
+
+  useEffect(() => {
+    void loadAll(false);
   }, [loadAll]);
+
+  const isPendingStatus = monitor?.status === "pending";
+  const pollInterval = pendingCheck ? 1000 : isPendingStatus ? 2000 : 10000;
+  const shouldPoll = !loading && monitor !== null && (pendingCheck !== null || !monitor.is_paused);
+
+  useAutoRefresh(() => loadAll(true), pollInterval, shouldPoll);
 
   async function togglePause() {
     if (!monitor) return;
+    setError(null);
     try {
       if (monitor.is_paused) {
-        await monitorsApi.resume(monitor.id);
-        setNotice("Monitor resumed.");
+        const resumed = await monitorsApi.resume(monitor.id);
+        updatePendingCheck({
+          kind: "initial",
+          previousLastCheckedAt: resumed.last_checked_at,
+          previousTotalChecks: summary?.total_checks ?? 0,
+          previousLatestCheckId: checks[0]?.id ?? null,
+          startedAt: Date.now(),
+        });
+        setNotice({
+          tone: "info",
+          inProgress: true,
+          message: "Monitor resumed — waiting for initial check result...",
+        });
       } else {
+        updatePendingCheck(null);
         await monitorsApi.pause(monitor.id);
-        setNotice("Monitor paused.");
+        setNotice({ tone: "info", message: "Monitor paused." });
       }
-      await loadAll();
+      await loadAll(true);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to update monitor.");
     }
@@ -72,10 +178,25 @@ export function MonitorDetailPage() {
 
   async function triggerCheck() {
     if (!monitor) return;
+    setError(null);
+    updatePendingCheck({
+      kind: "manual",
+      previousLastCheckedAt: monitor.last_checked_at,
+      previousTotalChecks: summary?.total_checks ?? 0,
+      previousLatestCheckId: checks[0]?.id ?? null,
+      startedAt: Date.now(),
+    });
+    setNotice({
+      tone: "info",
+      inProgress: true,
+      message: "Check queued for execution — waiting for probe result...",
+    });
     try {
-      const res = await monitorsApi.triggerCheck(monitor.id);
-      setNotice(res.message);
+      await monitorsApi.triggerCheck(monitor.id);
+      await loadAll(true);
     } catch (err) {
+      updatePendingCheck(null);
+      setNotice(null);
       setError(err instanceof ApiError ? err.message : "Failed to queue check.");
     }
   }
@@ -92,10 +213,15 @@ export function MonitorDetailPage() {
     );
   }
 
+  const isChecking = pendingCheck !== null;
+
   return (
     <div>
       <div style={{ marginBottom: "0.75rem" }}>
-        <Link to="/monitors" style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem" }}>
+        <Link
+          to="/monitors"
+          style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem" }}
+        >
           <ArrowLeft size={15} /> Back to Monitors
         </Link>
       </div>
@@ -105,30 +231,54 @@ export function MonitorDetailPage() {
           <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
             <h1 style={{ margin: 0 }}>{monitor.name}</h1>
             <StatusBadge status={monitor.status} />
+            {isChecking && monitor.status !== "pending" && <StatusBadge status="checking" />}
           </div>
           <p className="subtitle mono">
             {monitor.method} {monitor.url} · every {monitor.interval_seconds}s
           </p>
         </div>
 
-        <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+        <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
+          <LiveSyncBadge
+            active={Boolean(isChecking || isPendingStatus || refreshing)}
+            label={
+              isChecking
+                ? "Running check..."
+                : monitor.is_paused
+                  ? "Paused"
+                  : isPendingStatus
+                    ? "Waiting for check..."
+                    : "Auto-refreshing"
+            }
+          />
           <button type="button" className="btn" onClick={() => void togglePause()}>
             {monitor.is_paused ? <Play size={15} /> : <Pause size={15} />}
             {monitor.is_paused ? "Resume" : "Pause"}
           </button>
           {!monitor.is_paused && (
-            <button type="button" className="btn btn-primary" onClick={() => void triggerCheck()}>
-              <Zap size={15} /> Run Check Now
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={isChecking}
+              onClick={() => void triggerCheck()}
+            >
+              {isChecking ? <Loader2 size={15} className="spin" /> : <Zap size={15} />}
+              {isChecking ? "Checking..." : "Run Check Now"}
             </button>
           )}
-          <button type="button" className="btn" onClick={() => void loadAll()}>
-            <RefreshCw size={15} /> Refresh
+          <button
+            type="button"
+            className="btn"
+            disabled={refreshing}
+            onClick={() => void loadAll(true)}
+          >
+            <RefreshCw size={15} className={refreshing ? "spin" : ""} /> Refresh
           </button>
         </div>
       </div>
 
       <ErrorBanner message={error} />
-      {notice && <div className="alert-info">{notice}</div>}
+      <NoticeBanner notice={notice} />
 
       <div className="card-grid">
         <div className="card">
@@ -273,9 +423,7 @@ export function MonitorDetailPage() {
                     <td>
                       {chk.response_size_bytes !== null ? `${chk.response_size_bytes} B` : "—"}
                     </td>
-                    <td style={{ color: "var(--text-secondary)" }}>
-                      {chk.error_detail ?? "OK"}
-                    </td>
+                    <td style={{ color: "var(--text-secondary)" }}>{chk.error_detail ?? "OK"}</td>
                   </tr>
                 ))}
               </tbody>

@@ -1,7 +1,17 @@
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { RefreshCw } from "lucide-react";
 import { ApiError, auditApi, authApi } from "../api/client";
-import { ErrorBanner, LoadingState, StatusBadge } from "../components/StatusBadge";
+import {
+  EmptyState,
+  ErrorBanner,
+  LiveSyncBadge,
+  LoadingState,
+  NoticeBanner,
+  StatusBadge,
+  type StatusNotice,
+} from "../components/StatusBadge";
 import { useAuth } from "../context/auth-context";
+import { useAutoRefresh } from "../hooks/useAutoRefresh";
 import type { AuditLog } from "../types/api";
 import { formatLocalTime } from "../utils/format";
 
@@ -14,19 +24,40 @@ export function SettingsPage() {
   const [defaultTimeout, setDefaultTimeout] = useState(user?.default_timeout_seconds ?? 5);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<StatusNotice | null>(null);
 
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [auditLoading, setAuditLoading] = useState(true);
+  const [auditRefreshing, setAuditRefreshing] = useState(false);
+  const [auditError, setAuditError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
 
-  const loadAudit = useCallback(async () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const loadAudit = useCallback(async (background = false) => {
+    if (background) {
+      setAuditRefreshing(true);
+    } else {
+      setAuditError(null);
+    }
     try {
       const res = await auditApi.list(1, 15);
+      if (!mountedRef.current) return;
       setAuditLogs(res.items);
-    } catch {
-      // Non-blocking audit display
+      setAuditError(null);
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setAuditError(err instanceof ApiError ? err.message : "Failed to load audit log.");
     } finally {
-      setAuditLoading(false);
+      if (mountedRef.current) {
+        setAuditLoading(false);
+        setAuditRefreshing(false);
+      }
     }
   }, []);
 
@@ -36,13 +67,18 @@ export function SettingsPage() {
       setDefaultInterval(user.default_check_interval_seconds);
       setDefaultTimeout(user.default_timeout_seconds);
     }
-    void loadAudit();
-  }, [loadAudit, user]);
+  }, [user]);
+
+  useEffect(() => {
+    void loadAudit(false);
+  }, [loadAudit]);
+
+  useAutoRefresh(() => loadAudit(true), 10000, !auditLoading);
 
   async function handleSave(e: FormEvent) {
     e.preventDefault();
     setError(null);
-    setNotice(null);
+    setNotice({ tone: "info", inProgress: true, message: "Saving account settings..." });
     setSaving(true);
     try {
       await authApi.updateMe({
@@ -51,8 +87,10 @@ export function SettingsPage() {
         default_timeout_seconds: Number(defaultTimeout),
       });
       await refreshUser();
-      setNotice("Account settings saved.");
+      await loadAudit(true);
+      setNotice({ tone: "success", message: "Account settings saved." });
     } catch (err) {
+      setNotice(null);
       setError(err instanceof ApiError ? err.message : "Failed to save settings.");
     } finally {
       setSaving(false);
@@ -66,10 +104,22 @@ export function SettingsPage() {
           <h1>Settings</h1>
           <p className="subtitle">Account profile, monitoring defaults, and security audit trail</p>
         </div>
+        <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", flexWrap: "wrap" }}>
+          <LiveSyncBadge active={auditRefreshing} label="Auto-refreshing" />
+          <button
+            type="button"
+            className="btn"
+            disabled={auditRefreshing}
+            onClick={() => void loadAudit(true)}
+          >
+            <RefreshCw size={15} className={auditRefreshing ? "spin" : ""} />
+            Refresh
+          </button>
+        </div>
       </div>
 
       <ErrorBanner message={error} />
-      {notice && <div className="alert-info">{notice}</div>}
+      <NoticeBanner notice={notice} />
 
       <div className="card" style={{ marginBottom: "1.5rem" }}>
         <h2 style={{ marginTop: 0, fontSize: "1.05rem" }}>Profile &amp; Monitoring Defaults</h2>
@@ -122,8 +172,14 @@ export function SettingsPage() {
 
       <div className="card">
         <h2 style={{ marginTop: 0, fontSize: "1.05rem" }}>Recent Security Audit Log</h2>
+        <ErrorBanner message={auditError} />
         {auditLoading ? (
           <LoadingState message="Loading audit trail..." />
+        ) : auditLogs.length === 0 ? (
+          <EmptyState
+            title="No audit entries recorded"
+            description="Authentication, monitor, notification, and remediation security events will appear here automatically."
+          />
         ) : (
           <div className="table-wrap">
             <table>
@@ -140,9 +196,7 @@ export function SettingsPage() {
                   <tr key={log.id}>
                     <td className="mono">{log.action}</td>
                     <td>
-                      <StatusBadge
-                        status={log.outcome === "success" ? "up" : "down"}
-                      />
+                      <StatusBadge status={log.outcome === "success" ? "up" : "down"} />
                     </td>
                     <td>
                       {log.resource_type}{" "}

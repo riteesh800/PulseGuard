@@ -1,10 +1,20 @@
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { Pause, Play, Plus, Trash2, Zap } from "lucide-react";
+import { Loader2, Pause, Play, Plus, RefreshCw, Trash2, Zap } from "lucide-react";
 import { ApiError, monitorsApi } from "../api/client";
-import { EmptyState, ErrorBanner, LoadingState, StatusBadge } from "../components/StatusBadge";
+import {
+  EmptyState,
+  ErrorBanner,
+  LiveSyncBadge,
+  LoadingState,
+  NoticeBanner,
+  StatusBadge,
+  type StatusNotice,
+} from "../components/StatusBadge";
+import { useAutoRefresh } from "../hooks/useAutoRefresh";
 import type { Monitor } from "../types/api";
 import { formatLocalTime } from "../utils/format";
+import { ASYNC_WAIT_TIMEOUT_MS, formatMonitorCheckNotice } from "../utils/statusNotices";
 
 interface MonitorFormState {
   name: string;
@@ -16,6 +26,14 @@ interface MonitorFormState {
   latency_threshold_ms: string;
   failure_threshold: number;
   recovery_threshold: number;
+}
+
+interface PendingCheckWatch {
+  monitorId: string;
+  monitorName: string;
+  kind: "manual" | "initial";
+  previousLastCheckedAt: string | null;
+  startedAt: number;
 }
 
 const DEFAULT_FORM: MonitorFormState = {
@@ -42,8 +60,14 @@ export function MonitorsPage() {
   );
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<StatusNotice | null>(null);
+
+  const [pendingChecks, setPendingChecks] = useState<Record<string, PendingCheckWatch>>({});
+  const pendingChecksRef = useRef<Record<string, PendingCheckWatch>>({});
+  const requestSeqRef = useRef(0);
+  const mountedRef = useRef(true);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -51,30 +75,132 @@ export function MonitorsPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const loadMonitors = useCallback(async () => {
-    setError(null);
-    try {
-      const res = await monitorsApi.list({
-        status: statusFilter || undefined,
-        search: search.trim() || undefined,
-        sort_by: sortBy,
-        sort_dir: sortDir,
-        page,
-        page_size: 15,
-      });
-      setMonitors(res.items);
-      setTotal(res.total);
-      setTotalPages(res.total_pages);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Failed to fetch monitors.");
-    } finally {
-      setLoading(false);
-    }
-  }, [page, search, sortBy, sortDir, statusFilter]);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const updatePendingChecks = useCallback(
+    (updater: (prev: Record<string, PendingCheckWatch>) => Record<string, PendingCheckWatch>) => {
+      const next = updater(pendingChecksRef.current);
+      pendingChecksRef.current = next;
+      if (mountedRef.current) {
+        setPendingChecks(next);
+      }
+    },
+    []
+  );
+
+  const loadMonitors = useCallback(
+    async (background = false) => {
+      const seq = ++requestSeqRef.current;
+      if (background) {
+        setRefreshing(true);
+      } else {
+        setError(null);
+      }
+
+      try {
+        const res = await monitorsApi.list({
+          status: statusFilter || undefined,
+          search: search.trim() || undefined,
+          sort_by: sortBy,
+          sort_dir: sortDir,
+          page,
+          page_size: 15,
+        });
+        if (!mountedRef.current || seq !== requestSeqRef.current) return;
+
+        const currentWatches = pendingChecksRef.current;
+        const watchIds = Object.keys(currentWatches);
+        let completedNotice: StatusNotice | null = null;
+
+        if (watchIds.length > 0) {
+          const itemMap = new Map(res.items.map((m) => [m.id, m]));
+          const missingIds = watchIds.filter((id) => !itemMap.has(id));
+          if (missingIds.length > 0) {
+            const fetched = await Promise.all(
+              missingIds.map((id) => monitorsApi.get(id).catch(() => null))
+            );
+            if (!mountedRef.current || seq !== requestSeqRef.current) return;
+            for (const m of fetched) {
+              if (m) itemMap.set(m.id, m);
+            }
+          }
+
+          const nextWatches: Record<string, PendingCheckWatch> = { ...currentWatches };
+          let watchesChanged = false;
+          const now = Date.now();
+
+          for (const id of watchIds) {
+            const watch = currentWatches[id];
+            const updated = itemMap.get(id);
+            if (!updated) {
+              delete nextWatches[id];
+              watchesChanged = true;
+              continue;
+            }
+
+            const hasNewCheck =
+              updated.last_checked_at !== null &&
+              updated.last_checked_at !== watch.previousLastCheckedAt;
+            const transitionedFromPending =
+              watch.kind === "initial" && updated.status !== "pending";
+
+            if (
+              (watch.kind === "manual" && hasNewCheck) ||
+              (watch.kind === "initial" && (hasNewCheck || transitionedFromPending))
+            ) {
+              delete nextWatches[id];
+              watchesChanged = true;
+              completedNotice = formatMonitorCheckNotice(updated);
+            } else if (now - watch.startedAt > ASYNC_WAIT_TIMEOUT_MS) {
+              delete nextWatches[id];
+              watchesChanged = true;
+              completedNotice = {
+                tone: "warn",
+                message: `${watch.monitorName}: Check is still queued in the background worker. Auto-refresh remains active.`,
+              };
+            }
+          }
+
+          if (watchesChanged) {
+            pendingChecksRef.current = nextWatches;
+            setPendingChecks(nextWatches);
+          }
+        }
+
+        setMonitors(res.items);
+        setTotal(res.total);
+        setTotalPages(res.total_pages);
+        setError(null);
+        if (completedNotice) {
+          setNotice(completedNotice);
+        }
+      } catch (err) {
+        if (!mountedRef.current || seq !== requestSeqRef.current) return;
+        setError(err instanceof ApiError ? err.message : "Failed to fetch monitors.");
+      } finally {
+        if (mountedRef.current && seq === requestSeqRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    },
+    [page, search, sortBy, sortDir, statusFilter]
+  );
 
   useEffect(() => {
-    void loadMonitors();
+    void loadMonitors(false);
   }, [loadMonitors]);
+
+  const hasPendingWatches = Object.keys(pendingChecks).length > 0;
+  const hasPendingStatus = monitors.some((m) => m.status === "pending");
+  const pollInterval = hasPendingWatches ? 1000 : hasPendingStatus ? 2000 : 10000;
+
+  useAutoRefresh(() => loadMonitors(true), pollInterval, !loading);
 
   function openCreate() {
     setEditingId(null);
@@ -133,13 +259,27 @@ export function MonitorsPage() {
     try {
       if (editingId) {
         await monitorsApi.update(editingId, payload);
-        setNotice("Monitor updated.");
+        setNotice({ tone: "success", message: "Monitor updated." });
       } else {
-        await monitorsApi.create(payload);
-        setNotice("Monitor created.");
+        const created = await monitorsApi.create(payload);
+        updatePendingChecks((prev) => ({
+          ...prev,
+          [created.id]: {
+            monitorId: created.id,
+            monitorName: created.name,
+            kind: "initial",
+            previousLastCheckedAt: created.last_checked_at,
+            startedAt: Date.now(),
+          },
+        }));
+        setNotice({
+          tone: "info",
+          inProgress: true,
+          message: `Monitor "${created.name}" created — waiting for initial check result...`,
+        });
       }
       setModalOpen(false);
-      await loadMonitors();
+      await loadMonitors(true);
     } catch (err) {
       setFormError(err instanceof ApiError ? err.message : "Failed to save monitor.");
     } finally {
@@ -152,13 +292,33 @@ export function MonitorsPage() {
     setNotice(null);
     try {
       if (m.is_paused) {
-        await monitorsApi.resume(m.id);
-        setNotice(`Resumed ${m.name}.`);
+        const resumed = await monitorsApi.resume(m.id);
+        updatePendingChecks((prev) => ({
+          ...prev,
+          [m.id]: {
+            monitorId: m.id,
+            monitorName: m.name,
+            kind: "initial",
+            previousLastCheckedAt: resumed.last_checked_at,
+            startedAt: Date.now(),
+          },
+        }));
+        setNotice({
+          tone: "info",
+          inProgress: true,
+          message: `Resumed ${m.name} — waiting for check result...`,
+        });
       } else {
+        updatePendingChecks((prev) => {
+          if (!(m.id in prev)) return prev;
+          const next = { ...prev };
+          delete next[m.id];
+          return next;
+        });
         await monitorsApi.pause(m.id);
-        setNotice(`Paused ${m.name}.`);
+        setNotice({ tone: "info", message: `Paused ${m.name}.` });
       }
-      await loadMonitors();
+      await loadMonitors(true);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to update monitor state.");
     }
@@ -166,11 +326,32 @@ export function MonitorsPage() {
 
   async function handleTrigger(m: Monitor) {
     setError(null);
-    setNotice(null);
+    updatePendingChecks((prev) => ({
+      ...prev,
+      [m.id]: {
+        monitorId: m.id,
+        monitorName: m.name,
+        kind: "manual",
+        previousLastCheckedAt: m.last_checked_at,
+        startedAt: Date.now(),
+      },
+    }));
+    setNotice({
+      tone: "info",
+      inProgress: true,
+      message: `Running check for ${m.name} — waiting for result...`,
+    });
+
     try {
-      const res = await monitorsApi.triggerCheck(m.id);
-      setNotice(`${m.name}: ${res.message}`);
+      await monitorsApi.triggerCheck(m.id);
+      await loadMonitors(true);
     } catch (err) {
+      updatePendingChecks((prev) => {
+        const next = { ...prev };
+        delete next[m.id];
+        return next;
+      });
+      setNotice(null);
       setError(err instanceof ApiError ? err.message : "Failed to queue immediate check.");
     }
   }
@@ -178,10 +359,16 @@ export function MonitorsPage() {
   async function handleDelete(m: Monitor) {
     setError(null);
     setNotice(null);
+    updatePendingChecks((prev) => {
+      if (!(m.id in prev)) return prev;
+      const next = { ...prev };
+      delete next[m.id];
+      return next;
+    });
     try {
       await monitorsApi.remove(m.id);
-      setNotice(`Deleted ${m.name}.`);
-      await loadMonitors();
+      setNotice({ tone: "info", message: `Deleted ${m.name}.` });
+      await loadMonitors(true);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to delete monitor.");
     }
@@ -194,14 +381,31 @@ export function MonitorsPage() {
           <h1>Monitors</h1>
           <p className="subtitle">{total} configured endpoint(s)</p>
         </div>
-        <button type="button" className="btn btn-primary" onClick={openCreate}>
-          <Plus size={16} />
-          Add Monitor
-        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", flexWrap: "wrap" }}>
+          <LiveSyncBadge
+            active={hasPendingWatches || hasPendingStatus || refreshing}
+            label={
+              hasPendingWatches || hasPendingStatus ? "Checking endpoints..." : "Auto-refreshing"
+            }
+          />
+          <button
+            type="button"
+            className="btn"
+            disabled={refreshing}
+            onClick={() => void loadMonitors(true)}
+          >
+            <RefreshCw size={15} className={refreshing ? "spin" : ""} />
+            Refresh
+          </button>
+          <button type="button" className="btn btn-primary" onClick={openCreate}>
+            <Plus size={16} />
+            Add Monitor
+          </button>
+        </div>
       </div>
 
       <ErrorBanner message={error} />
-      {notice && <div className="alert-info">{notice}</div>}
+      <NoticeBanner notice={notice} />
 
       <div className="toolbar">
         <input
@@ -282,61 +486,79 @@ export function MonitorsPage() {
               </tr>
             </thead>
             <tbody>
-              {monitors.map((m) => (
-                <tr key={m.id}>
-                  <td>
-                    <Link to={`/monitors/${m.id}`} style={{ fontWeight: 600 }}>
-                      {m.name}
-                    </Link>
-                    <div className="mono" style={{ color: "var(--text-secondary)" }}>
-                      {m.method} {m.url}
-                    </div>
-                  </td>
-                  <td>
-                    <StatusBadge status={m.status} />
-                  </td>
-                  <td>{m.interval_seconds}s</td>
-                  <td>
-                    {m.last_response_time_ms !== null
-                      ? `${Math.round(m.last_response_time_ms)} ms`
-                      : "—"}
-                  </td>
-                  <td>{formatLocalTime(m.last_checked_at)}</td>
-                  <td>
-                    <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
-                      <button type="button" className="btn btn-sm" onClick={() => openEdit(m)}>
-                        Edit
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => void handleTogglePause(m)}
+              {monitors.map((m) => {
+                const isChecking = Boolean(pendingChecks[m.id]);
+                return (
+                  <tr key={m.id}>
+                    <td>
+                      <Link to={`/monitors/${m.id}`} style={{ fontWeight: 600 }}>
+                        {m.name}
+                      </Link>
+                      <div className="mono" style={{ color: "var(--text-secondary)" }}>
+                        {m.method} {m.url}
+                      </div>
+                    </td>
+                    <td>
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: "0.4rem",
+                          flexWrap: "wrap",
+                        }}
                       >
-                        {m.is_paused ? <Play size={13} /> : <Pause size={13} />}
-                        {m.is_paused ? "Resume" : "Pause"}
-                      </button>
-                      {!m.is_paused && (
+                        <StatusBadge status={m.status} />
+                        {isChecking && m.status !== "pending" && <StatusBadge status="checking" />}
+                      </div>
+                    </td>
+                    <td>{m.interval_seconds}s</td>
+                    <td>
+                      {m.last_response_time_ms !== null
+                        ? `${Math.round(m.last_response_time_ms)} ms`
+                        : "—"}
+                    </td>
+                    <td>{formatLocalTime(m.last_checked_at)}</td>
+                    <td>
+                      <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
+                        <button type="button" className="btn btn-sm" onClick={() => openEdit(m)}>
+                          Edit
+                        </button>
                         <button
                           type="button"
                           className="btn btn-sm"
-                          onClick={() => void handleTrigger(m)}
+                          onClick={() => void handleTogglePause(m)}
                         >
-                          <Zap size={13} />
-                          Check
+                          {m.is_paused ? <Play size={13} /> : <Pause size={13} />}
+                          {m.is_paused ? "Resume" : "Pause"}
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-danger"
-                        aria-label={`Delete ${m.name}`}
-                        onClick={() => void handleDelete(m)}
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
+                        {!m.is_paused && (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={isChecking}
+                            onClick={() => void handleTrigger(m)}
+                          >
+                            {isChecking ? (
+                              <Loader2 size={13} className="spin" />
+                            ) : (
+                              <Zap size={13} />
+                            )}
+                            {isChecking ? "Checking..." : "Check"}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-danger"
+                          aria-label={`Delete ${m.name}`}
+                          onClick={() => void handleDelete(m)}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
 
@@ -416,9 +638,7 @@ export function MonitorsPage() {
                     max={86400}
                     className="input"
                     value={form.interval_seconds}
-                    onChange={(e) =>
-                      setForm({ ...form, interval_seconds: Number(e.target.value) })
-                    }
+                    onChange={(e) => setForm({ ...form, interval_seconds: Number(e.target.value) })}
                   />
                 </div>
                 <div className="field">

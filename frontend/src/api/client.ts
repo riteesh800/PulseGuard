@@ -28,6 +28,23 @@ export class ApiError extends Error {
 
 const API_BASE = "/api/v1";
 
+let refreshInFlight: Promise<boolean> | null = null;
+
+async function refreshSessionCookie(): Promise<boolean> {
+  if (!refreshInFlight) {
+    refreshInFlight = fetch(`${API_BASE}/auth/refresh`, {
+      method: "POST",
+      credentials: "include",
+    })
+      .then((res) => res.ok)
+      .catch(() => false)
+      .finally(() => {
+        refreshInFlight = null;
+      });
+  }
+  return refreshInFlight;
+}
+
 async function parseErrorMessage(response: Response): Promise<string> {
   try {
     const data = await response.json();
@@ -64,11 +81,8 @@ async function request<T>(
     !path.startsWith("/auth/register") &&
     !path.startsWith("/auth/refresh")
   ) {
-    const refreshRes = await fetch(`${API_BASE}/auth/refresh`, {
-      method: "POST",
-      credentials: "include",
-    });
-    if (refreshRes.ok) {
+    const refreshed = await refreshSessionCookie();
+    if (refreshed) {
       return request<T>(path, options, false);
     }
   }

@@ -1,16 +1,40 @@
-import { FormEvent, useCallback, useEffect, useState } from "react";
-import { Bell, Plus, Send, Trash2 } from "lucide-react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Bell, Loader2, Plus, RefreshCw, Send, Trash2 } from "lucide-react";
 import { ApiError, notificationsApi } from "../api/client";
-import { EmptyState, ErrorBanner, LoadingState, StatusBadge } from "../components/StatusBadge";
+import {
+  EmptyState,
+  ErrorBanner,
+  LiveSyncBadge,
+  LoadingState,
+  NoticeBanner,
+  StatusBadge,
+  type StatusNotice,
+} from "../components/StatusBadge";
+import { useAutoRefresh } from "../hooks/useAutoRefresh";
 import type { NotificationChannel, NotificationEvent, NotificationProvider } from "../types/api";
 import { formatLocalTime } from "../utils/format";
+import { formatNotificationEventNotice, reconcileQueuedWatches } from "../utils/statusNotices";
+
+interface PendingNotificationWatch {
+  eventId: string;
+  channelId: string;
+  channelName: string;
+  startedAt: number;
+}
 
 export function NotificationsPage() {
   const [channels, setChannels] = useState<NotificationChannel[]>([]);
   const [events, setEvents] = useState<NotificationEvent[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<StatusNotice | null>(null);
+
+  const [startingChannelId, setStartingChannelId] = useState<string | null>(null);
+  const [pendingTests, setPendingTests] = useState<Record<string, PendingNotificationWatch>>({});
+  const pendingTestsRef = useRef<Record<string, PendingNotificationWatch>>({});
+  const requestSeqRef = useRef(0);
+  const mountedRef = useRef(true);
 
   const [name, setName] = useState("");
   const [provider, setProvider] = useState<NotificationProvider>("console");
@@ -22,25 +46,97 @@ export function NotificationsPage() {
   const [smtpPassword, setSmtpPassword] = useState("");
   const [saving, setSaving] = useState(false);
 
-  const loadAll = useCallback(async () => {
-    setError(null);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const updatePendingTests = useCallback(
+    (
+      updater: (
+        prev: Record<string, PendingNotificationWatch>
+      ) => Record<string, PendingNotificationWatch>
+    ) => {
+      const next = updater(pendingTestsRef.current);
+      pendingTestsRef.current = next;
+      if (mountedRef.current) {
+        setPendingTests(next);
+      }
+    },
+    []
+  );
+
+  const loadAll = useCallback(async (background = false) => {
+    const seq = ++requestSeqRef.current;
+    if (background) {
+      setRefreshing(true);
+    } else {
+      setError(null);
+    }
+
     try {
       const [ch, ev] = await Promise.all([
         notificationsApi.listChannels(),
         notificationsApi.listEvents(1, 20),
       ]);
+      if (!mountedRef.current || seq !== requestSeqRef.current) return;
+
+      const {
+        nextWatches,
+        changed,
+        notice: completedNotice,
+      } = reconcileQueuedWatches(pendingTestsRef.current, ev.items, {
+        formatResult: (updated, watch) => formatNotificationEventNotice(updated, watch.channelName),
+        formatTimeout: (watch) => ({
+          tone: "warn",
+          message: `Test notification for ${watch.channelName} is still queued in the background worker. Auto-refresh remains active.`,
+        }),
+      });
+
+      if (changed) {
+        pendingTestsRef.current = nextWatches;
+        setPendingTests(nextWatches);
+      }
+
       setChannels(ch);
       setEvents(ev.items);
+      setError(null);
+      if (completedNotice) {
+        setNotice(completedNotice);
+      }
     } catch (err) {
+      if (!mountedRef.current || seq !== requestSeqRef.current) return;
       setError(err instanceof ApiError ? err.message : "Failed to load notifications.");
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === requestSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    void loadAll();
+    void loadAll(false);
   }, [loadAll]);
+
+  const testingChannelIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const watch of Object.values(pendingTests)) {
+      ids.add(watch.channelId);
+    }
+    if (startingChannelId) {
+      ids.add(startingChannelId);
+    }
+    return ids;
+  }, [pendingTests, startingChannelId]);
+
+  const hasPendingTests = Object.keys(pendingTests).length > 0;
+  const hasQueuedEvents = events.some((ev) => ev.status.toLowerCase() === "queued");
+  const pollInterval = hasPendingTests ? 1000 : hasQueuedEvents ? 2000 : 10000;
+
+  useAutoRefresh(() => loadAll(true), pollInterval, !loading);
 
   async function handleCreate(e: FormEvent) {
     e.preventDefault();
@@ -68,8 +164,11 @@ export function NotificationsPage() {
       setWebhookUrl("");
       setRecipientEmail("");
       setSmtpPassword("");
-      setNotice("Notification channel saved. Secrets are encrypted and masked.");
-      await loadAll();
+      setNotice({
+        tone: "success",
+        message: "Notification channel saved. Secrets are encrypted and masked.",
+      });
+      await loadAll(true);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to create notification channel.");
     } finally {
@@ -79,13 +178,35 @@ export function NotificationsPage() {
 
   async function handleTest(ch: NotificationChannel) {
     setError(null);
-    setNotice(null);
+    setStartingChannelId(ch.id);
+    setNotice({
+      tone: "info",
+      inProgress: true,
+      message: `Sending test notification to ${ch.name} — waiting for delivery result...`,
+    });
     try {
-      await notificationsApi.testChannel(ch.id);
-      setNotice(`Test notification queued for ${ch.name}.`);
-      await loadAll();
+      const event = await notificationsApi.testChannel(ch.id);
+      if (event.status.toLowerCase() === "queued") {
+        updatePendingTests((prev) => ({
+          ...prev,
+          [event.id]: {
+            eventId: event.id,
+            channelId: ch.id,
+            channelName: ch.name,
+            startedAt: Date.now(),
+          },
+        }));
+      } else {
+        setNotice(formatNotificationEventNotice(event, ch.name));
+      }
+      await loadAll(true);
     } catch (err) {
+      setNotice(null);
       setError(err instanceof ApiError ? err.message : "Failed to queue test notification.");
+    } finally {
+      if (mountedRef.current) {
+        setStartingChannelId((prev) => (prev === ch.id ? null : prev));
+      }
     }
   }
 
@@ -93,7 +214,11 @@ export function NotificationsPage() {
     setError(null);
     try {
       await notificationsApi.toggleChannel(ch.id, !ch.is_enabled);
-      await loadAll();
+      setNotice({
+        tone: "info",
+        message: `${ch.name} ${ch.is_enabled ? "disabled" : "enabled"}.`,
+      });
+      await loadAll(true);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to toggle channel.");
     }
@@ -101,10 +226,22 @@ export function NotificationsPage() {
 
   async function handleDelete(ch: NotificationChannel) {
     setError(null);
+    updatePendingTests((prev) => {
+      let changed = false;
+      const next: Record<string, PendingNotificationWatch> = {};
+      for (const [id, watch] of Object.entries(prev)) {
+        if (watch.channelId === ch.id) {
+          changed = true;
+        } else {
+          next[id] = watch;
+        }
+      }
+      return changed ? next : prev;
+    });
     try {
       await notificationsApi.deleteChannel(ch.id);
-      setNotice(`Deleted ${ch.name}.`);
-      await loadAll();
+      setNotice({ tone: "info", message: `Deleted ${ch.name}.` });
+      await loadAll(true);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to delete channel.");
     }
@@ -116,13 +253,29 @@ export function NotificationsPage() {
         <div>
           <h1>Notifications</h1>
           <p className="subtitle">
-            Configure alert channels. Webhook URLs and SMTP passwords are encrypted at rest and never displayed again after saving.
+            Configure alert channels. Webhook URLs and SMTP passwords are encrypted at rest and
+            never displayed again after saving.
           </p>
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", flexWrap: "wrap" }}>
+          <LiveSyncBadge
+            active={hasPendingTests || hasQueuedEvents || refreshing}
+            label={hasPendingTests || hasQueuedEvents ? "Delivering alerts..." : "Auto-refreshing"}
+          />
+          <button
+            type="button"
+            className="btn"
+            disabled={refreshing}
+            onClick={() => void loadAll(true)}
+          >
+            <RefreshCw size={15} className={refreshing ? "spin" : ""} />
+            Refresh
+          </button>
         </div>
       </div>
 
       <ErrorBanner message={error} />
-      {notice && <div className="alert-info">{notice}</div>}
+      <NoticeBanner notice={notice} />
 
       <div className="card" style={{ marginBottom: "1.5rem" }}>
         <h2 style={{ marginTop: 0, fontSize: "1.05rem" }}>Add Notification Channel</h2>
@@ -260,45 +413,53 @@ export function NotificationsPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {channels.map((ch) => (
-                      <tr key={ch.id}>
-                        <td style={{ fontWeight: 600 }}>
-                          <Bell size={14} style={{ marginRight: 6, verticalAlign: "middle" }} />
-                          {ch.name}
-                        </td>
-                        <td>{ch.provider.toUpperCase()}</td>
-                        <td className="mono">{ch.masked_destination}</td>
-                        <td>
-                          <StatusBadge status={ch.is_enabled ? "up" : "paused"} />
-                        </td>
-                        <td>
-                          <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              onClick={() => void handleTest(ch)}
-                              disabled={!ch.is_enabled}
-                            >
-                              <Send size={13} /> Test
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              onClick={() => void handleToggle(ch)}
-                            >
-                              {ch.is_enabled ? "Disable" : "Enable"}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-danger"
-                              onClick={() => void handleDelete(ch)}
-                            >
-                              <Trash2 size={13} />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                    {channels.map((ch) => {
+                      const isTesting = testingChannelIds.has(ch.id);
+                      return (
+                        <tr key={ch.id}>
+                          <td style={{ fontWeight: 600 }}>
+                            <Bell size={14} style={{ marginRight: 6, verticalAlign: "middle" }} />
+                            {ch.name}
+                          </td>
+                          <td>{ch.provider.toUpperCase()}</td>
+                          <td className="mono">{ch.masked_destination}</td>
+                          <td>
+                            <StatusBadge status={ch.is_enabled ? "up" : "paused"} />
+                          </td>
+                          <td>
+                            <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => void handleTest(ch)}
+                                disabled={!ch.is_enabled || isTesting}
+                              >
+                                {isTesting ? (
+                                  <Loader2 size={13} className="spin" />
+                                ) : (
+                                  <Send size={13} />
+                                )}
+                                {isTesting ? "Testing..." : "Test"}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => void handleToggle(ch)}
+                              >
+                                {ch.is_enabled ? "Disable" : "Enable"}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-danger"
+                                onClick={() => void handleDelete(ch)}
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -320,22 +481,42 @@ export function NotificationsPage() {
                       <th>Status</th>
                       <th>Event</th>
                       <th>Summary</th>
+                      <th>Detail</th>
                       <th>Attempts</th>
                       <th>Created</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {events.map((ev) => (
-                      <tr key={ev.id}>
-                        <td>
-                          <StatusBadge status={ev.status} />
-                        </td>
-                        <td>{ev.event_type}</td>
-                        <td>{ev.payload_summary}</td>
-                        <td>{ev.attempts}</td>
-                        <td>{formatLocalTime(ev.created_at)}</td>
-                      </tr>
-                    ))}
+                    {events.map((ev) => {
+                      const statusLower = ev.status.toLowerCase();
+                      const detailText =
+                        statusLower === "queued"
+                          ? "Queued for delivery..."
+                          : ev.error_message
+                            ? ev.error_message
+                            : ev.sent_at
+                              ? `Delivered at ${formatLocalTime(ev.sent_at)}`
+                              : "Delivered";
+
+                      return (
+                        <tr key={ev.id}>
+                          <td>
+                            <StatusBadge status={ev.status} />
+                          </td>
+                          <td>{ev.event_type}</td>
+                          <td>{ev.payload_summary}</td>
+                          <td
+                            style={{
+                              color: statusLower === "failed" ? "#fda4af" : "var(--text-secondary)",
+                            }}
+                          >
+                            {detailText}
+                          </td>
+                          <td>{ev.attempts}</td>
+                          <td>{formatLocalTime(ev.created_at)}</td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

@@ -1,9 +1,41 @@
+import { AlertTriangle, CheckCircle2, Info, Loader2, XCircle } from "lucide-react";
 import type { ReactNode } from "react";
+
+const IN_PROGRESS_STATUSES = new Set(["pending", "queued", "processing", "checking"]);
+
+export type NoticeTone = "info" | "success" | "warn" | "error";
+
+export interface StatusNotice {
+  tone: NoticeTone;
+  message: string;
+  inProgress?: boolean;
+}
 
 export function StatusBadge({ status }: { status: string }) {
   const normalized = status.toLowerCase();
   const label = normalized.replace(/_/g, " ").toUpperCase();
-  return <span className={`badge badge-${normalized}`}>{label}</span>;
+  const isInProgress = IN_PROGRESS_STATUSES.has(normalized);
+  return (
+    <span className={`badge badge-${normalized}`}>
+      {isInProgress && <Loader2 size={11} className="spin" aria-hidden="true" />}
+      {label}
+    </span>
+  );
+}
+
+export function LiveSyncBadge({
+  active = false,
+  label = "Live updates",
+}: {
+  active?: boolean;
+  label?: string;
+}) {
+  return (
+    <span className={`live-pill ${active ? "live-pill-active" : ""}`} aria-live="polite">
+      <span className={`live-dot ${active ? "live-dot-active" : ""}`} aria-hidden="true" />
+      {label}
+    </span>
+  );
 }
 
 export function LoadingState({ message = "Loading data..." }: { message?: string }) {
@@ -37,6 +69,33 @@ export function ErrorBanner({ message }: { message: string | null }) {
   return (
     <div className="alert-error" role="alert">
       {message}
+    </div>
+  );
+}
+
+export function NoticeBanner({ notice }: { notice: StatusNotice | null }) {
+  if (!notice) return null;
+
+  const renderIcon = () => {
+    if (notice.inProgress) {
+      return <Loader2 size={16} className="spin" aria-hidden="true" />;
+    }
+    switch (notice.tone) {
+      case "success":
+        return <CheckCircle2 size={16} aria-hidden="true" />;
+      case "warn":
+        return <AlertTriangle size={16} aria-hidden="true" />;
+      case "error":
+        return <XCircle size={16} aria-hidden="true" />;
+      default:
+        return <Info size={16} aria-hidden="true" />;
+    }
+  };
+
+  return (
+    <div className={`alert-${notice.tone} alert-with-icon`} role="status" aria-live="polite">
+      {renderIcon()}
+      <span>{notice.message}</span>
     </div>
   );
 }
